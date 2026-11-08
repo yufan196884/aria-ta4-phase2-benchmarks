@@ -1,0 +1,34 @@
+# Planning metadata, not directly runnable vLLM / SGLang configuration.
+version: 1
+model:
+  name: GLM-5.3-Flash
+  model_path_or_id: null  # Set when the model artefact is confirmed.
+
+tasks:
+  - name: imo_answerbench_2
+    num_problems: 100
+    estimated_output_tokens_per_problem: 50000
+    requires_lean_server: false
+  - name: putnambench
+    num_problems: 100
+    estimated_output_tokens_per_problem: 100000
+    requires_lean_server: true
+
+serving_engines:
+  - vllm
+  - sglang
+
+accelerators:
+  nvidia:
+    - A100
+    - H100
+    - H200
+    - B100
+    - B200
+    - B300
+    - RTX6000
+  amd:
+    - MI355X
+
+# TODO: Add reproducible settings (tensor parallelism, dtype, KV cache,
+# tool orchestration, batch/concurrency limits, repeat counts) after validation.

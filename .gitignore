@@ -1,0 +1,43 @@
+# Python and tooling
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Large and generated files
+data/
+datasets/
+models/
+checkpoints/
+logs/
+*.log
+*.parquet
+*.arrow
+*.safetensors
+*.pt
+*.pth
+*.ckpt
+*.bin
+wandb/
+outputs/
+
+# Keep only explanatory docs in results until a small artifact is intentionally reviewed
+results/*
+!results/README.md
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

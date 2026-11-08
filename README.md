@@ -1,0 +1,39 @@
+# ARIA TA4 Phase 2 — Personal Benchmarking Work
+
+Personal development repository for the next phase of ARIA TA4 / TEASBench benchmarking. It is deliberately independent of the future project-wide repository and is designed to be integrated later.
+
+## Planned scope
+
+- **Model:** GLM-5.3-Flash
+- **Tasks:** IMO AnswerBench v2 (100 problems) and PutnamBench (100 problems; Lean environment where applicable)
+- **Serving engines:** vLLM and SGLang
+- **Accelerators to evaluate:** NVIDIA A100, H100, H200, B100, B200, B300, RTX 6000; AMD MI355X
+- **Initial token-budget assumptions:** 50,000 tokens per IMO problem; 100,000 tokens per Putnam problem
+
+These are experiment-planning assumptions, not measured token counts or guaranteed compatibility of every model/engine/hardware combination.
+
+## Repository layout
+
+```text
+configs/                Benchmark-plan configuration (no deployment-specific secrets)
+docs/                   Design notes and future integration guidance
+scripts/                Launch and analysis scripts (to be implemented)
+src/aria_ta4_phase2/    Python modules for runners, serving, and tasks (to be implemented)
+tests/                  Tests (to be implemented)
+results/                Small tracked metadata only; generated benchmark data excluded
+```
+
+## First steps
+
+1. Check `configs/benchmark_plan.yaml` and fill in any model-specific or environment-specific details before running experiments.
+2. Add engine-specific launchers to `src/aria_ta4_phase2/serving/` and workload code to `src/aria_ta4_phase2/tasks/`.
+3. Keep benchmark execution outputs, model weights, datasets, credentials, and large logs outside Git; commit only reproducible scripts, safe configurations, and curated small summaries.
+4. Add tests and concise run instructions as the experiments mature.
+
+## Integration into the eventual main repository
+
+This repository is **not** a fork: the main repository does not yet exist. See `docs/integration.md` for options to bring this work into that repository later. Avoid depending on repository-specific absolute paths so the code can move without major changes.
+
+## Status
+
+Initial scaffold only. No training, serving, benchmark evaluation, or scheduling commands are implemented yet.
