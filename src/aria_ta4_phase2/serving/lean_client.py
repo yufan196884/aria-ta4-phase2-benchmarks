@@ -1,0 +1,42 @@
+"""Minimal HTTP adapter for the Kimina Lean Server verification endpoint.
+
+The response is intentionally returned without interpreting proof success; callers
+must check full diagnostics, soundness, and benchmark-statement integrity.
+"""
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+class LeanServerError(RuntimeError):
+    """Verification service unavailable, timed out, or returned invalid JSON."""
+
+
+class KiminaLeanClient:
+    def __init__(self, url: str | None = None, timeout: float = 180):
+        self.url = (url or os.environ.get("LEAN_SERVER_URL", "http://127.0.0.1:8000")).rstrip("/")
+        self.timeout = timeout
+
+    def verify(self, code: str, custom_id: str = "candidate") -> dict[str, Any]:
+        payload = {
+            "codes": [{"custom_id": custom_id, "proof": code}],
+            "infotree_type": "original",
+        }
+        req = urllib.request.Request(
+            self.url + "/verify",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+                parsed = json.load(response)
+        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            raise LeanServerError(f"Lean verifier request failed: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise LeanServerError("Unexpected Lean verifier response; expected JSON object")
+        return parsed
