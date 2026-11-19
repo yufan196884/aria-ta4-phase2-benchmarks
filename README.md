@@ -37,3 +37,7 @@ This repository is **not** a fork: the main repository does not yet exist. See `
 ## Status
 
 Initial scaffold only. No training, serving, benchmark evaluation, or scheduling commands are implemented yet.
+
+## Lean 4 proof verification (PutnamBench)
+
+The PutnamBench runner uses a separate CPU-based Kimina Lean verification service, pinned to PutnamBench's Lean/Mathlib 4.33.1 environment. See [docs/lean_server.md](docs/lean_server.md) for Docker setup, verification requests, Kubernetes guidance and integrity checks. The adapter is in `src/aria_ta4_phase2/serving/lean_client.py`, and the transport smoke test is `scripts/smoke_lean.py`.
