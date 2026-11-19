@@ -12,6 +12,20 @@ Recommended implementation: [Kimina Lean Server](https://github.com/project-numi
 
 The upstream Lean REPL does not expose a `v4.33.1` revision, but the [LeanInteract-maintained REPL fork](https://github.com/augustepoiroux/repl) does have the tag `v1.4.0_lean-toolchain-v4.33.1`.
 
+## Dockerfile prerequisite: stable Node.js for Prisma
+
+Before building, open the upstream Kimina `Dockerfile` and add `nodejs npm` to the existing `apt-get install -y` package list (which currently includes `ca-certificates curl git build-essential unzip jq`):
+
+```dockerfile
+RUN apt-get update && apt-get install -y \
+      ca-certificates curl git build-essential unzip jq \
+      nodejs npm \
+    && node --version && npm --version \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
+```
+
+This avoids a known build failure where Prisma's `nodeenv` attempts to parse a prerelease Node version such as `27.0.0-alpha.0.1.1` and raises `ValueError: invalid literal for int() with base 10: '0-alpha'`. Prisma Client Python will prefer a sufficiently recent globally installed `node` and `npm` by default.
+
 ## 1. Build a PutnamBench-compatible image (Linux + Docker)
 
 ```bash
