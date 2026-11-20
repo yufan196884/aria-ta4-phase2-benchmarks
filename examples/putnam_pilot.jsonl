@@ -1,0 +1,1 @@
+{"task_id":"lean_smoke_001","prompt":"You have access to a Lean verification tool. Prove the following Lean theorem: `theorem smoke : 1 + 1 = 2 := by norm_num` (with `import Mathlib`). Call the Lean tool with the complete Lean source and report the code and verification diagnostics."}

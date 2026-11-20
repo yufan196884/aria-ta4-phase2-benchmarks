@@ -1,0 +1,40 @@
+# Patch applied over the shipped DeepSeek Harness sdk-minimal profile.
+# IMPORTANT: Cordis row replacements are complete, not recursive merges.
+# Run in an isolated CPU container with no unnecessary credentials or mounts.
+# Custom vLLM/SGLang route with OpenAI-compatible Chat Completions.
+- id: session-log-deepseek
+  disabled: true
+- id: llm-deepseek
+  disabled: true
+- id: deepseek-llm-api-extensions
+  disabled: true
+- id: persistent-bash
+  disabled: true
+- id: persistent-pwsh
+  disabled: true
+- id: tool-fs
+  disabled: true
+- insert:
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      config:
+        providers:
+          eidf-glm:
+            displayName: EIDF GLM inference server
+            api: openai-completions
+            baseURL: !!js process.env.LLM_BASE_URL || 'http://llm-server:8000/v1'
+            models:
+              - id: !!js process.env.LLM_MODEL_ID || 'glm-local'
+                name: GLM served through vLLM or SGLang
+                contextWindow: !!js Number(process.env.LLM_CONTEXT_WINDOW || 131072)
+    - id: mcp-lean
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: lean
+        transport: stdio
+        command: !!js process.env.ARIA_PYTHON_BIN || 'python'
+        args: ['-m', 'aria_ta4_phase2.tools.lean_mcp_server']
+        env:
+          LEAN_SERVER_URL: !!js process.env.LEAN_SERVER_URL || 'http://lean-server:8000'
+        toolCallTimeoutMs: 180000
+        failOnStartupError: true
