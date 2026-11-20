@@ -49,13 +49,15 @@ docker run --rm --name aria-lean-server \
   -p 127.0.0.1:8000:8000 \
   --cpus=8 --memory=16g --pids-limit=256 \
   --cap-drop=ALL --security-opt=no-new-privileges \
-  -e LEAN_SERVER_MAX_REPLS=4 \
-  -e LEAN_SERVER_MAX_REPL_MEM=3G \
+  -e LEAN_SERVER_MAX_REPLS=1 \
+  -e LEAN_SERVER_MAX_REPL_MEM=64G \
   -e LEAN_SERVER_MAX_WAIT=120 \
   aria-kimina-lean:4.33.1
 ```
 
 The service listens at `http://127.0.0.1:8000`. Restrict access to your own worker pods or trusted local clients; Lean source is untrusted code. The resource values above are starting points, not throughput estimates.
+
+**Locally validated (2026-11-20):** The initial `LEAN_SERVER_MAX_REPL_MEM=3G` caused a Kimina `Failed to run header on REPL` response. Direct REPL execution with `ulimit -v 3145728` failed with `libc++abi: ... failed to create thread`. Changing the runtime setting to `LEAN_SERVER_MAX_REPL_MEM=64G` and `LEAN_SERVER_MAX_REPLS=1` (with Docker `--memory=16g`) allowed `/verify` to check `import Mathlib; theorem test_addition : 1 + 1 = 2 := by norm_num`, producing `{"results":[{"custom_id":"test_valid","response":{"env":1,"time":0.074237}}]}`. This is a tested local configuration, **not** a multi-worker/Kubernetes performance guarantee. Kimina uses `RLIMIT_AS` for its per-REPL memory setting, which limits *virtual address space*, whereas Docker/Kubernetes memory limits control actual usage. For Kubernetes smoke testing, start with the same REPL settings and scale only after load testing.
 
 ## 3. Verify the HTTP endpoint
 
