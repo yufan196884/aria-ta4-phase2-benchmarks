@@ -21,7 +21,18 @@ scripts/                Launch and analysis scripts (to be implemented)
 src/aria_ta4_phase2/    Python modules for runners, serving, and tasks (to be implemented)
 tests/                  Tests (to be implemented)
 results/                Small tracked metadata only; generated benchmark data excluded
+third_party/PutnamBench/ Official PutnamBench repository (pinned Git submodule)
 ```
+
+## PutnamBench third-party dependency
+
+PutnamBench is included as a **Git submodule** at `third_party/PutnamBench`, pinned to upstream commit `a635813f5edf297d928f9bd5ef8324a26bdde09c`. Clone with `git clone --recurse-submodules <repo-url>`, or, in an existing clone, run:
+
+```bash
+git submodule update --init --recursive
+```
+
+Lean theorem sources are in `third_party/PutnamBench/lean4/src/`; the informal problem metadata is in `third_party/PutnamBench/informal/putnam.json`. This submodule only provides the upstream dataset; the official dataset loader, trusted grading, and full benchmark execution are still TODO. See [docs/putnambench_dependency.md](docs/putnambench_dependency.md) for version pinning, EIDF setup, and safe updates.
 
 ## First steps
 
