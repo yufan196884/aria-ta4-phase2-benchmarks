@@ -80,10 +80,34 @@ Two new top-level sections in `metrics_…json`, `cost` and `energy`. No Phase 1
 
 Because idle draw is a placeholder for every part, the three energy figures are `null` until an idle-draw value is sourced in `GPU_IDLE_DRAW_W`. `cost.hardware_label`, `catalog_key` and `num_gpus` record which entry was used. The definitions are also in `metadata_….json` under `metric_definitions` (`buy_cost`, `rent_cost`, `energy`, `hardware_catalog`).
 
+## Serving-engine telemetry
+
+**Extra data only.** Every metric above comes from the recording proxy; nothing here changes a Phase 1 field. The code is in `src/aria_ta4_phase2/serving/engine_telemetry.py`.
+
+**Snapshots.** If the run config sets `engine_metrics_url` (e.g. `http://localhost:8000/metrics`), the runner scrapes it at the start and end of each runner session (the Run and each resume), and every `engine_metrics_interval_s` seconds in between if that is set. Each scrape is saved raw in `engine-metrics/<session>-<seq>-<label>.prom` (label `before`, `interval` or `after`) and indexed in `engine-metrics/snapshots.jsonl` (session, sequence number, label, time, file, error). A failed scrape is logged there with its error and never fails the Run. With no `engine_metrics_url`, nothing is scraped and `engine_telemetry` is `null` everywhere.
+
+**Adapters.** A serving-engine telemetry adapter, chosen by the run config's `engine` (case-insensitive), knows the engine's metric names and how it reports its context length. Only `vllm` exists so far. To add one (e.g. SGLang), define an `EngineTelemetryAdapter` with that engine's metric names (overriding `context_length` if it is not in `/v1/models`) and `register_adapter` it; the runner does not change. For an engine with no adapter, raw snapshots are still saved, but no headline values or context length are extracted.
+
+**Context length.** `metadata.json.engine_telemetry` (and `metadata_….putnambench.engine_telemetry`) records the adapter, the metrics URL and interval, and `engine_context_length`: for vLLM, `max_model_len` of the served model from `GET <llm_base_url>/models` (`null` if unavailable). `context_window_matches` says whether it equals the run config's `context_window`. It is only queried when `engine_metrics_url` is set.
+
+**`metrics_….engine_telemetry`** (new top-level section): snapshot and failed-scrape counts, and per runner session (`sessions`) and summed over them (`total`):
+
+| Field | vLLM metric | Value |
+|---|---|---|
+| `counters.prompt_tokens`, `generation_tokens` | `vllm:prompt_tokens_total`, `vllm:generation_tokens_total` | last − first snapshot |
+| `counters.requests_finished` | `vllm:request_success_total` (all finish reasons) | last − first |
+| `counters.preemptions` | `vllm:num_preemptions_total` | last − first |
+| `counters.prefix_cache_queries`, `prefix_cache_hits` | `vllm:prefix_cache_queries_total`, `…_hits_total` | last − first |
+| `histograms.time_to_first_token_s` | `vllm:time_to_first_token_seconds` | count, sum, mean and cumulative buckets, last − first |
+| `histograms.inter_token_latency_s`, `e2e_request_latency_s` | `vllm:inter_token_latency_seconds` (older: `time_per_output_token_seconds`), `vllm:e2e_request_latency_seconds` | as above |
+| `gauges_peak.requests_running`, `requests_waiting`, `kv_cache_usage` | `vllm:num_requests_running`, `…_waiting`, `vllm:kv_cache_usage_perc` | highest value in any of the session's snapshots |
+
+A session runs from its first to its last saved snapshot (`after`, or the last `interval` one if it was interrupted). Series are summed over label sets (e.g. data-parallel engines), except KV-cache usage, which takes the highest. A metric the engine does not expose is `null`. If a counter went down (the engine restarted mid-session) it is `null` and listed in `counter_resets`. `total` is `null` unless every session has values. These values are **engine-wide**: they include any other client's requests and the requests of Task attempts a resume later superseded, so they need not match the recording-proxy metrics.
+
 ## Not yet produced
 
 GPU/CPU utilization. The utilization fields are empty strings, as in Phase 1.
 
 ## Testing
 
-`tests/test_cost_energy.py` reproduces a hand-calculated 8×H100 cost and energy example. `tests/test_phase1_metrics.py` checks the formulas on synthetic records and compares the four files' keys and value types against a trimmed Phase 1 sample in `tests/fixtures/phase1_sample/`.
+`tests/test_engine_telemetry.py` checks the snapshots, the vLLM adapter and a plugged-in second adapter against a fake engine. `tests/test_cost_energy.py` reproduces a hand-calculated 8×H100 cost and energy example. `tests/test_phase1_metrics.py` checks the formulas on synthetic records and compares the four files' keys and value types against a trimmed Phase 1 sample in `tests/fixtures/phase1_sample/`.

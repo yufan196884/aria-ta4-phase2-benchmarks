@@ -50,6 +50,7 @@ from typing import Any, Iterable, Optional
 from aria_ta4_phase2.metrics.phase1_files import VERIFIER_CALL_LOG, phase1_paths
 from aria_ta4_phase2.runners import run_putnambench, task_budget
 from aria_ta4_phase2.runners.run_config import RunConfig, resolve_config
+from aria_ta4_phase2.serving import engine_telemetry
 from aria_ta4_phase2.serving.recording_proxy import RecordingProxy
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha256
@@ -117,9 +118,10 @@ def _parse_time(value: Any) -> Optional[datetime]:
 
 
 def resume_config(metadata: dict[str, Any], llm_base_url: Optional[str] = None,
-                  verifier_url: Optional[str] = None) -> RunConfig:
+                  verifier_url: Optional[str] = None, engine_metrics_url: Optional[str] = None) -> RunConfig:
     """The Run's own config, with only the endpoints optionally replaced."""
-    return resolve_config(metadata["config"], {"llm_base_url": llm_base_url, "verifier_url": verifier_url})
+    return resolve_config(metadata["config"], {"llm_base_url": llm_base_url, "verifier_url": verifier_url,
+                                               "engine_metrics_url": engine_metrics_url})
 
 
 def check_unchanged(config: RunConfig, metadata: dict[str, Any]) -> list[Problem]:
@@ -240,13 +242,13 @@ def run_summary(records: list[dict[str, Any]], config: RunConfig, sessions: list
     }
 
 
-def resume(run_dir: Path, llm_base_url: Optional[str] = None,
-           verifier_url: Optional[str] = None) -> dict[str, Any]:
+def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Optional[str] = None,
+           engine_metrics_url: Optional[str] = None) -> dict[str, Any]:
     """Resume the Run in ``run_dir``; returns its ``resumes`` entry, or ``{}`` if there is nothing to do."""
     run_dir = Path(run_dir)
     metadata_path, tasks_path = run_dir / "metadata.json", run_dir / "tasks.jsonl"
     metadata = _read_json(metadata_path)
-    config = resume_config(metadata, llm_base_url, verifier_url)
+    config = resume_config(metadata, llm_base_url, verifier_url, engine_metrics_url)
     problems = check_unchanged(config, metadata)
     if not run_putnambench.harness_available():
         raise RuntimeError("DeepSeek Harness SDK not installed: pip install -e '.[harness]'")
@@ -308,6 +310,7 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None,
         "unstarted_problem_ids": [problems[i].problem_id for i in unstarted],
         "llm_base_url": config.llm_base_url,
         "verifier_url": config.verifier_url,
+        "engine_metrics_url": config.engine_metrics_url,
         "superseded_dir": str(archive.relative_to(run_dir)),
         "sessions_before": sessions,
         "pending_retries": {str(i): fields for i, fields in extra.items()},  # dropped once the resume ends
@@ -325,7 +328,8 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None,
     if todo:
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
-        with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_path) as proxy:
+        with engine_telemetry.session_recorder(config, run_dir, f"resume-{number}"), \
+                RecordingProxy(config.llm_base_url, detailed_results_path=detailed_path) as proxy:
             run_putnambench._run_tasks(
                 config, [(i, problems[i]) for i in todo], run_dir, workspace, proxy,
                 dsh_home=run_dir / "dsh-home" / f"resume-{number}", append=True, extra_fields=extra)
@@ -349,9 +353,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("run_dir", type=Path, help="Run directory (holds metadata.json, tasks.jsonl)")
     parser.add_argument("--llm-base-url", default=None, help="Model endpoint, if it moved since the Run")
     parser.add_argument("--verifier-url", default=None, help="Verifier endpoint, if it moved since the Run")
+    parser.add_argument("--engine-metrics-url", default=None,
+                        help="Serving-engine metrics endpoint, if it moved since the Run")
     args = parser.parse_args(argv)
     try:
-        entry = resume(args.run_dir, args.llm_base_url, args.verifier_url)
+        entry = resume(args.run_dir, args.llm_base_url, args.verifier_url, args.engine_metrics_url)
     except (OSError, ValueError, NotImplementedError) as exc:
         parser.error(str(exc))
     if not entry:

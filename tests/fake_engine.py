@@ -38,8 +38,13 @@ class FakeEngine:
     streamed chunk (so prefill and decode times are measurable).
     """
 
-    def __init__(self, chunk_delay_s=0.05):
+    def __init__(self, chunk_delay_s=0.05, metrics=None, models=None):
+        """``metrics(k)`` is the Prometheus text of the k-th ``GET /metrics`` (0, 1, ...); ``models`` is the
+        ``GET /v1/models`` reply. Without them, a GET echoes its path."""
         self.bodies = []
+        self.metrics = metrics
+        self.models = models
+        self.scrapes = 0
         self.release = threading.Event()
         self.chunk_delay_s = chunk_delay_s
         engine = self
@@ -51,6 +56,14 @@ class FakeEngine:
                 return
 
             def do_GET(self):
+                if self.path == "/metrics" and engine.metrics is not None:
+                    text = engine.metrics(engine.scrapes)
+                    engine.scrapes += 1
+                    self._send(200, "text/plain; version=0.0.4", text.encode())
+                    return
+                if self.path == "/v1/models" and engine.models is not None:
+                    self._send(200, "application/json", json.dumps(engine.models).encode())
+                    return
                 self._send(200, "application/json", json.dumps({"path": self.path}).encode())
 
             def do_POST(self):
@@ -99,6 +112,7 @@ class FakeEngine:
         self.server.daemon_threads = True
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        self.metrics_url = f"http://127.0.0.1:{self.server.server_address[1]}/metrics"
 
     def close(self):
         self.server.shutdown()

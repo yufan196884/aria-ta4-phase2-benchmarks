@@ -77,6 +77,10 @@ _Avoid_: Idle time, CPU time
 The software that serves the model behind an OpenAI-compatible API (vLLM, SGLang).
 _Avoid_: Backend, server
 
+**Serving-engine telemetry**:
+The serving engine's own Prometheus metrics, snapshotted raw before and after each runner session (and optionally at intervals) when a metrics endpoint is configured. It is extra data: the headline metrics still come from the recording proxy. A **serving-engine telemetry adapter**, chosen by the Serving engine's name, knows that engine's metric names and how it reports its context length.
+_Avoid_: Engine metrics (as the source of Phase 1 metrics)
+
 **Platform**:
 Where the services run (e.g. EIDF Kubernetes, a vast.ai shell instance). The benchmark itself does not depend on it.
 _Avoid_: Cluster, environment

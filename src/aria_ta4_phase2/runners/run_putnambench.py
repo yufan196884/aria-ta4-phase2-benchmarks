@@ -34,6 +34,7 @@ from aria_ta4_phase2.runners import task_budget
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
 )
+from aria_ta4_phase2.serving import engine_telemetry
 from aria_ta4_phase2.serving.recording_proxy import RecordingProxy, Sampling
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
@@ -132,6 +133,7 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
         "graded": False,
         "detailed_results_file": detailed_results_name(config, started_at),
         "verifier_call_log": VERIFIER_CALL_LOG,
+        "engine_telemetry": engine_telemetry.describe(config),
     }
 
 
@@ -190,7 +192,8 @@ def run(config: RunConfig) -> Path:
 
     start = time.perf_counter()
     detailed_results = run_dir / detailed_results_name(config, started_at)
-    with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
+    with engine_telemetry.session_recorder(config, run_dir, "run"), \
+            RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
         status_counts = _run_tasks(config, list(enumerate(problems)), run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start

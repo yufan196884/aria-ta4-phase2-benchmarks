@@ -45,6 +45,11 @@ class RunConfig:
     # Cost: the accelerator label selects the hardware catalog entry; the rent price is per GPU-hour.
     rent_usd_per_gpu_hour: Optional[float] = _field(
         "Rent price in USD per accelerator-hour, for rent tasks/$; null = rent cost not computed", None)
+    # Serving-engine telemetry (extra data; the Phase 1 metrics come from the recording proxy).
+    engine_metrics_url: Optional[str] = _field(
+        "Serving-engine Prometheus endpoint, e.g. http://host:8000/metrics; null = no snapshots", None)
+    engine_metrics_interval_s: Optional[float] = _field(
+        "Also snapshot the engine metrics every this many seconds; null = only before and after", None)
     context_window: int = _field("Context window in tokens (matches --max-model-len)", 1_048_576)
     max_output_tokens_per_request: int = _field("Max output tokens per model request", 8192)
     results_root: str = _field("Root directory for Run directories", "results")
@@ -94,6 +99,13 @@ class RunConfig:
             raise ValueError("rent_usd_per_gpu_hour must be positive (or null)")
         if self.num_cpus is not None and self.num_cpus < 1:
             raise ValueError("num_cpus must be positive (or null)")
+        if self.engine_metrics_url is not None and not re.match(r"^https?://", self.engine_metrics_url):
+            raise ValueError("engine_metrics_url must be an http(s) URL (or null)")
+        if self.engine_metrics_interval_s is not None:
+            if not self.engine_metrics_interval_s > 0:
+                raise ValueError("engine_metrics_interval_s must be positive (or null)")
+            if self.engine_metrics_url is None:
+                raise ValueError("engine_metrics_interval_s needs engine_metrics_url")
         for name in ("model", "llm_base_url", "verifier_url", "engine", "accelerator"):
             if not getattr(self, name).strip():
                 raise ValueError(f"{name} must be nonempty")

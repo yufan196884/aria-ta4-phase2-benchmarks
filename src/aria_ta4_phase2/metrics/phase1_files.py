@@ -12,8 +12,8 @@ The recording proxy writes ``detailed-results_`` during the Run; this module
 writes the other three from it, ``tasks.jsonl`` (with the Grader's verdicts),
 ``run_summary.json`` and the Verifier-call log. Phase 1 fields keep their
 names and meaning; Putnam-specific values are only added (new keys, and a
-``putnambench`` section in ``metadata_`` and ``metrics_``, and the ``cost`` and
-``energy`` sections in ``metrics_``).
+``putnambench`` section in ``metadata_`` and ``metrics_``, and the ``cost``,
+``energy`` and supplementary ``engine_telemetry`` sections in ``metrics_``).
 
 The Grader calls :func:`write_phase1_files` after every pass. To rewrite the
 files of an already graded Run (e.g. after a metrics fix)::
@@ -30,6 +30,7 @@ from typing import Any, Optional
 from aria_ta4_phase2.metrics.aggregator import (
     AGENTCAP_COMMIT, METRIC_DEFINITIONS, TaskTotals, compute_metrics, task_totals,
 )
+from aria_ta4_phase2.serving import engine_telemetry
 
 DETAILED_PREFIX = "detailed-results_"
 VERIFIER_CALL_LOG = "verifier-calls.jsonl"
@@ -123,6 +124,7 @@ def build_phase1_metadata(run_meta: dict[str, Any], metrics: dict[str, Any], suf
             "resumes": [{k: v for k, v in r.items() if k != "sessions_before"}
                         for r in run_meta.get("resumes", [])],
             "started_at": run_meta.get("started_at"),
+            "engine_telemetry": run_meta.get("engine_telemetry"),
             "run_config": config,
             "agentcap_formulas_commit": AGENTCAP_COMMIT,
         },
@@ -204,6 +206,7 @@ def write_phase1_files(run_dir: Path) -> dict[str, Path]:
         rent_usd_per_gpu_hour=config.get("rent_usd_per_gpu_hour"),
     )
     metrics["putnambench"].update(retry_metrics(run_meta))
+    metrics["engine_telemetry"] = engine_telemetry.summarize(run_dir, run_meta)
     suffix = file_suffix(run_meta)
     metadata = build_phase1_metadata(run_meta, metrics, suffix, eval_judge)
     totals = task_totals(rows)

@@ -123,6 +123,7 @@ Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<e
 - `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`: one row per model request (see [Recording proxy](#recording-proxy)); its name is also in `metadata.json` as `detailed_results_file`
 - `verifier-calls.jsonl`: one line per `verify_lean` call that reached the Verifier (start time, latency, tool status), written by the Lean MCP tool; its name is in `metadata.json` as `verifier_call_log`
 - `run_summary.json`: Task count, requested concurrency, count per status and Run wall time
+- `engine-metrics/` (only if `engine_metrics_url` is set): raw Prometheus snapshots of the serving engine, `<session>-<seq>-<label>.prom`, indexed in `snapshots.jsonl` (see [Serving-engine telemetry](metrics.md#serving-engine-telemetry))
 - after grading: the Phase 1 `metadata_`, `metrics_` and `output-data_` files (see [docs/metrics.md](metrics.md))
 - `workspace/`, `dsh-home/slot-<k>/sessions/`: the harness workdir (shared by the slots) and each slot's durable agent session traces
 
@@ -132,10 +133,11 @@ If the runner was interrupted, or some Tasks ended with status `error`, resume t
 
 ```bash
 python -m aria_ta4_phase2.runners.resume_putnambench <run_dir> \
-  [--llm-base-url http://localhost:8000/v1] [--verifier-url http://localhost:8001]
+  [--llm-base-url http://localhost:8000/v1] [--verifier-url http://localhost:8001] \
+  [--engine-metrics-url http://localhost:8000/metrics]
 ```
 
-A resume re-runs, from scratch, only the Tasks whose status is `error` and the Tasks that never ended (no record in `tasks.jsonl`). `completed`, `wall_clock_exhausted` and `token_cap_exhausted` Tasks are never re-run, so a model failure is never retried and every Task is still pass@1. A re-run Task keeps its task index, seed and prompt, and runs under the Run's own config: only the two endpoints may be given again, in case the services moved. The resume refuses to start if the Problem selection, the prompt, the harness patch or the PutnamBench commit differ from what `metadata.json` recorded. It does nothing if the Run finished and no Task errored.
+A resume re-runs, from scratch, only the Tasks whose status is `error` and the Tasks that never ended (no record in `tasks.jsonl`). `completed`, `wall_clock_exhausted` and `token_cap_exhausted` Tasks are never re-run, so a model failure is never retried and every Task is still pass@1. A re-run Task keeps its task index, seed and prompt, and runs under the Run's own config: only the endpoints (model, Verifier and, if used, engine metrics) may be given again, in case the services moved. The resume refuses to start if the Problem selection, the prompt, the harness patch or the PutnamBench commit differ from what `metadata.json` recorded. It does nothing if the Run finished and no Task errored.
 
 What changes in the Run directory:
 
@@ -144,6 +146,7 @@ What changes in the Run directory:
 - `metadata.json` gets one `resumes` entry per resume (the retried Tasks with their previous error, the never-started Problem IDs, the endpoints, the wall time and status counts of the re-run Tasks), plus `retry_count` (re-runs of errored Tasks over all resumes) and `retried_problem_ids`. Its grading is cleared (`graded: false`).
 - `run_summary.json` is rewritten over all Tasks, with one `sessions` entry per runner session (the original run and each resume). The Run's wall time is the sum of the sessions' wall times; the time between sessions is excluded. The wall time of a session that was interrupted is estimated from the last timestamp it left (a Task end, a model-request end or a Verifier-call end) and marked `wall_time_estimated`.
 - Session stores of the resumed slots are under `dsh-home/resume-<k>/slot-<s>/`.
+- With `engine_metrics_url` set, the resume takes its own engine snapshots (session `resume-<k>`); earlier snapshots are kept.
 
 Then grade the Run again. The Grader re-grades every Task and rewrites the Phase 1 files, which report the retries (see [metrics.md](metrics.md#putnam-specific-additions)). Task success is still out of N. If Tasks error again, fix the cause and resume again.
 
