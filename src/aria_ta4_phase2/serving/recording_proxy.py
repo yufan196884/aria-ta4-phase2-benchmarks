@@ -27,8 +27,11 @@ A request belongs to the Task that was active when it started, so one still in
 flight when its Task was stopped never counts toward the next Task. Other
 requests (e.g. ``/models``) are forwarded unchanged and not recorded.
 
-The proxy holds one active Task at a time, so it supports requested
-concurrency 1 only.
+Concurrency: each concurrency slot has its own route, ``base_url_for(slot)``
+(``http://127.0.0.1:<port>/slot/<k>/v1``), and at most one active Task. The
+runner gives each slot its own Harness runtime pointed at that route, so every
+request is attributed to its slot's Task however many Tasks run at once. The
+plain ``base_url`` is slot 0.
 """
 from __future__ import annotations
 
@@ -37,6 +40,7 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from typing import IO, Any, Callable, Optional
@@ -45,6 +49,8 @@ import urllib.parse
 import urllib.request
 
 from aria_ta4_phase2.serving.request_telemetry import AGENT, RequestObservation, request_kind
+
+_SLOT_PREFIX = re.compile(r"^/slot/(\d+)(?=/|$)")
 
 _HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te",
@@ -138,13 +144,14 @@ class RecordingProxy:
         self.timeout_s = timeout_s
         self.detailed_results_path = detailed_results_path
         self._lock = threading.Lock()
-        self._task: Optional[_Task] = None
+        self._tasks: dict[int, _Task] = {}  # active Task of each concurrency slot
         self._rows: Optional[IO[str]] = None
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
     @property
     def base_url(self) -> str:
+        """Slot 0's address: the upstream path prefix (e.g. /v1) on the local port."""
         if self._server is None:
             raise RuntimeError("RecordingProxy is not running")
         host, port = self._server.server_address[:2]
@@ -152,18 +159,30 @@ class RecordingProxy:
         prefix = urllib.parse.urlsplit(self.upstream).path
         return f"http://{host}:{port}{prefix}"
 
+    def base_url_for(self, slot: int) -> str:
+        """The address a concurrency slot's Harness calls; its requests belong to that slot's Task."""
+        if slot < 0:
+            raise ValueError("slot must be non-negative")
+        if self._server is None:
+            raise RuntimeError("RecordingProxy is not running")
+        host, port = self._server.server_address[:2]
+        prefix = urllib.parse.urlsplit(self.upstream).path
+        return f"http://{host}:{port}/slot/{slot}{prefix}"
+
     def begin_task(self, sampling: Sampling, *, example_index: int, problem_id: Optional[str] = None,
-                   token_cap: Optional[int] = None, on_token_cap: Optional[Callable[[], None]] = None) -> None:
-        """Make this the active Task. ``on_token_cap`` is called once, when its generated tokens reach ``token_cap``."""
+                   token_cap: Optional[int] = None, on_token_cap: Optional[Callable[[], None]] = None,
+                   slot: int = 0) -> None:
+        """Make this the active Task of ``slot``. ``on_token_cap`` is called once, when its
+        generated tokens reach ``token_cap``."""
         if token_cap is not None and token_cap < 1:
             raise ValueError("token_cap must be positive")
         with self._lock:
-            self._task = _Task(sampling=sampling, example_index=example_index, problem_id=problem_id,
-                               token_cap=token_cap, on_token_cap=on_token_cap)
+            self._tasks[slot] = _Task(sampling=sampling, example_index=example_index, problem_id=problem_id,
+                                      token_cap=token_cap, on_token_cap=on_token_cap)
 
-    def end_task(self) -> TaskUsage:
+    def end_task(self, slot: int = 0) -> TaskUsage:
         with self._lock:
-            task, self._task = self._task, None
+            task = self._tasks.pop(slot, None)
         return task.usage if task is not None else TaskUsage()
 
     def __enter__(self) -> "RecordingProxy":
@@ -185,10 +204,10 @@ class RecordingProxy:
                 self._rows.close()
                 self._rows = None
 
-    def _start_request(self) -> tuple[Optional[_Task], Optional[int]]:
-        """The active Task and this request's index within it (None outside a Task)."""
+    def _start_request(self, slot: int) -> tuple[Optional[_Task], Optional[int]]:
+        """The slot's active Task and this request's index within it (None outside a Task)."""
         with self._lock:
-            task = self._task
+            task = self._tasks.get(slot)
             if task is None:
                 return None, None
             index = task.next_request_index
@@ -233,12 +252,16 @@ class RecordingProxy:
 
             def _forward(self, body: Optional[bytes]) -> None:
                 started_at, tic = datetime.now(timezone.utc), time.perf_counter()
+                path, slot = self.path, 0
+                match = _SLOT_PREFIX.match(path)
+                if match:
+                    slot, path = int(match.group(1)), path[match.end():]
                 prefix = urllib.parse.urlsplit(proxy.upstream).path
-                path = self.path[len(prefix):] if prefix and self.path.startswith(prefix) else self.path
+                path = path[len(prefix):] if prefix and path.startswith(prefix) else path
                 is_chat = body is not None and path.split("?")[0].rstrip("/").endswith("/chat/completions")
                 task, request_index, observation = None, None, None
                 if is_chat:
-                    task, request_index = proxy._start_request()
+                    task, request_index = proxy._start_request(slot)
                     body, parsed = self._rewrite(body, task)
                     observation = RequestObservation(
                         kind=request_kind(parsed) if parsed is not None else AGENT,

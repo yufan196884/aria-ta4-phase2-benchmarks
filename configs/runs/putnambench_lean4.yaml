@@ -10,7 +10,7 @@ verifier_url: http://localhost:8001
 engine: vllm               # serving-engine label (vllm | sglang)
 accelerator: H100
 accelerator_count: 8
-concurrency: 1             # requested concurrency (only 1 implemented)
+concurrency: 1             # requested concurrency: Tasks run at once
 # Labels recorded in the Phase 1 metadata/metrics files (null = not recorded).
 engine_version: null       # e.g. 0.22.0
 precision: null            # e.g. fp8, bf16

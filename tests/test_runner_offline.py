@@ -28,9 +28,17 @@ class FakeAgent:
     start_failures = 0  # the next N start() calls inside the Run raise
     model_turns = 0  # streamed model requests each solve() sends through LLM_BASE_URL
     compaction_every = 0  # every k-th of those is a compaction request (0: never)
+    solve_delay_s = 0.0  # each solve() sleeps this long before returning
+    instances: list["FakeAgent"] = []
+    _lock = threading.Lock()
+    _running_now = 0
+    max_running_at_once = 0  # most solve() calls in flight at the same moment
 
     def __init__(self, **kwargs):
         FakeAgent.kwargs = kwargs
+        FakeAgent.instances.append(self)
+        self.env = kwargs.get("env") or {}
+        self.kwargs_dsh_home = str(kwargs.get("dsh_home"))
         self._aborted = threading.Event()
         self.running = False
 
@@ -58,6 +66,16 @@ class FakeAgent:
         self._aborted.set()
 
     def solve(self, task_id, prompt):
+        with FakeAgent._lock:
+            FakeAgent._running_now += 1
+            FakeAgent.max_running_at_once = max(FakeAgent.max_running_at_once, FakeAgent._running_now)
+        try:
+            return self._solve(task_id, prompt)
+        finally:
+            with FakeAgent._lock:
+                FakeAgent._running_now -= 1
+
+    def _solve(self, task_id, prompt):
         if not self.running:
             raise RuntimeError("runtime not running")
         FakeAgent.messages.append(prompt)
@@ -66,8 +84,10 @@ class FakeAgent:
                 raise ConnectionError("DeepSeek Harness runtime closed")
             compact = FakeAgent.compaction_every and turn % FakeAgent.compaction_every == 0
             text = COMPACTION_MARKER + " for this AI coding assistant." if compact else prompt
-            post(os.environ["LLM_BASE_URL"] + "/chat/completions",
+            post(self.env["LLM_BASE_URL"] + "/chat/completions",
                  {"model": "glm", "stream": True, "messages": [{"role": "user", "content": text}]})
+        if FakeAgent.solve_delay_s:
+            self._aborted.wait(FakeAgent.solve_delay_s)
         if task_id in FakeAgent.hang:
             self._aborted.wait(10)
             raise ConnectionError("DeepSeek Harness runtime closed")
@@ -78,7 +98,9 @@ class FakeAgent:
         return HarnessTaskResult(task_id, "```lean\n```", "completed", "s-" + task_id, 3)
 
 
-class OfflineRunTests(unittest.TestCase):
+class RunTestCase(unittest.TestCase):
+    """A Problem checkout, run config and patched-in stub agent; no live model or Verifier."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         root = Path(self._tmp.name)
@@ -103,6 +125,10 @@ class OfflineRunTests(unittest.TestCase):
         FakeAgent.start_failures = 0
         FakeAgent.model_turns = 0
         FakeAgent.compaction_every = 0
+        FakeAgent.solve_delay_s = 0.0
+        FakeAgent.instances = []
+        FakeAgent._running_now = 0
+        FakeAgent.max_running_at_once = 0
         self.patches = [
             mock.patch("aria_ta4_phase2.agents.deepseek_harness_agent.DeepSeekHarnessAgent", FakeAgent),
             mock.patch.object(run_putnambench, "putnambench_commit", return_value="abc123"),
@@ -118,6 +144,11 @@ class OfflineRunTests(unittest.TestCase):
             p.stop()
         self._tmp.cleanup()
 
+    def read_records(self, run_dir):
+        return [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
+
+
+class OfflineRunTests(RunTestCase):
     def test_run_writes_metadata_and_task_records(self):
         run_dir = run_putnambench.run(self.config)
         self.assertEqual(run_dir.parent.name, "concurrency-1")
@@ -150,11 +181,14 @@ class OfflineRunTests(unittest.TestCase):
         self.assertTrue(all("output_tokens" in r["usage"] for r in records))
         self.assertEqual(FakeAgent.kwargs["reasoning_effort"], "high")
 
-        self.assertEqual(os.environ["LEAN_TOOL_TIMEOUT_S"], "60")
-        self.assertEqual(os.environ["LLM_CONTEXT_WINDOW"], "1048576")
-        self.assertEqual(os.environ["ARIA_PRESERVE_THINKING"], "true")
-        self.assertTrue(os.environ["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the recording proxy
-        self.assertTrue(os.environ["LLM_BASE_URL"].endswith("/v1"))
+        env = FakeAgent.kwargs["env"]
+        self.assertEqual(env["LEAN_TOOL_TIMEOUT_S"], "60")
+        self.assertEqual(env["LLM_CONTEXT_WINDOW"], "1048576")
+        self.assertEqual(env["ARIA_PRESERVE_THINKING"], "true")
+        self.assertTrue(env["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the recording proxy
+        self.assertTrue(env["LLM_BASE_URL"].endswith("/slot/0/v1"))
+        self.assertEqual(env["ARIA_TASK_SLOT"], "0")
+        self.assertNotIn("LLM_BASE_URL", os.environ)  # per-runtime, not process-wide
 
     def test_model_requests_recorded_as_detailed_results(self):
         engine = FakeEngine(chunk_delay_s=0)
@@ -186,9 +220,6 @@ class OfflineRunTests(unittest.TestCase):
             run_putnambench.run(self.config)
             with self.assertRaises(FileExistsError):
                 run_putnambench.run(self.config)
-
-    def read_records(self, run_dir):
-        return [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
 
     def test_wall_clock_cap_recorded_in_metadata(self):
         run_dir = run_putnambench.run(replace(self.config, wall_clock_cap_s=120))
@@ -275,9 +306,102 @@ class OfflineRunTests(unittest.TestCase):
                          ("error", "OSError", "dsh binary missing"))
         self.assertEqual(records[1]["status"], "completed")
 
-    def test_concurrency_above_one_not_implemented(self):
-        with self.assertRaises(NotImplementedError):
-            run_putnambench.run(replace(self.config, concurrency=2))
+    def test_concurrency_one_runs_tasks_one_at_a_time(self):
+        FakeAgent.solve_delay_s = 0.1
+        run_dir = run_putnambench.run(self.config)
+        self.assertEqual(FakeAgent.max_running_at_once, 1)
+        self.assertEqual(len(FakeAgent.instances), 1)
+        self.assertEqual({r["slot"] for r in self.read_records(run_dir)}, {0})
+
+
+class ConcurrentRunTests(RunTestCase):
+    """The same stub agent with requested concurrency above 1."""
+
+    def setUp(self):
+        super().setUp()
+        root = Path(self._tmp.name)
+        src = root / "pb" / "lean4" / "src"
+        for name in ("putnam_1963_a1", "putnam_1963_a2", "putnam_1963_a3"):
+            (src / f"{name}.lean").write_text(f"theorem {name} : True :=\n  sorry\n", encoding="utf-8")
+        self.config = replace(self.config, n=6, concurrency=3)
+
+    def test_results_path_has_requested_concurrency(self):
+        run_dir = run_putnambench.run(self.config)
+        self.assertEqual(run_dir.parent.name, "concurrency-3")
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertEqual(summary["requested_concurrency"], 3)
+
+    def test_tasks_overlap_up_to_requested_concurrency(self):
+        FakeAgent.solve_delay_s = 0.3
+        run_dir = run_putnambench.run(self.config)
+        self.assertEqual(FakeAgent.max_running_at_once, 3)
+        records = self.read_records(run_dir)
+        self.assertEqual([r["task_index"] for r in records], list(range(6)))  # sorted, though they end out of order
+        self.assertEqual({r["slot"] for r in records}, {0, 1, 2})
+        self.assertEqual([r["seed"] for r in records], [42 + i for i in range(6)])
+        # One runtime per slot, each with its own proxy route, slot label and session store.
+        envs = [a.env for a in FakeAgent.instances]
+        self.assertEqual(sorted(e["ARIA_TASK_SLOT"] for e in envs), ["0", "1", "2"])
+        self.assertEqual(len({e["LLM_BASE_URL"] for e in envs}), 3)
+        self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 3)
+
+    def test_each_task_keeps_its_own_cap_and_status(self):
+        FakeAgent.hang = {"putnam_1962_a1"}
+        FakeAgent.finish_error = {"putnam_1963_a1"}
+        FakeAgent.solve_delay_s = 0.05
+        run_dir = run_putnambench.run(replace(self.config, wall_clock_cap_s=0.6))
+        records = {r["problem_id"]: r for r in self.read_records(run_dir)}
+        self.assertEqual(records["putnam_1962_a1"]["status"], "wall_clock_exhausted")
+        self.assertGreaterEqual(records["putnam_1962_a1"]["wall_time_s"], 0.6)
+        self.assertEqual(records["putnam_1962_b1"]["status"], "error")
+        self.assertEqual(records["putnam_1963_a1"]["error_type"], "HarnessFinishError")
+        for pid in ("putnam_1962_a2", "putnam_1963_a2", "putnam_1963_a3"):
+            self.assertEqual(records[pid]["status"], "completed", pid)
+            self.assertLess(records[pid]["wall_time_s"], 0.6)
+        # The hung Task's abort closed only its own slot's runtime: Tasks that ran on the
+        # other slots meanwhile (all of them, as it hung for the whole cap) still completed.
+        hung = records["putnam_1962_a1"]
+        others = [r for r in records.values() if r["slot"] != hung["slot"]]
+        self.assertTrue(others)
+        self.assertTrue(all(r["ended_at"] < hung["ended_at"] for r in others))
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertEqual(summary["status_counts"],
+                         {"completed": 3, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "error": 2})
+
+    def test_requests_and_token_caps_attributed_to_their_own_task(self):
+        engine = FakeEngine(chunk_delay_s=0)  # 7 generated tokens per request
+        self.addCleanup(engine.close)
+        FakeAgent.model_turns = 2
+        FakeAgent.solve_delay_s = 0.2  # keep the Tasks overlapping
+        run_dir = run_putnambench.run(replace(self.config, llm_base_url=engine.base_url, token_cap=14))
+        records = self.read_records(run_dir)
+        # Two requests of 7 tokens each reach exactly the cap of 14 for every Task, no more.
+        self.assertEqual([r["status"] for r in records], ["token_cap_exhausted"] * 6)
+        self.assertEqual([r["usage"]["requests"] for r in records], [2] * 6)
+        self.assertEqual([r["usage"]["output_tokens"] for r in records], [14] * 6)
+        meta = json.loads((run_dir / "metadata.json").read_text())
+        rows = [json.loads(line) for line in (run_dir / meta["detailed_results_file"]).read_text().splitlines()]
+        by_task = {}
+        for row in rows:
+            by_task.setdefault(row["example_index"], []).append(row["request_index"])
+        self.assertEqual({i: sorted(v) for i, v in by_task.items()}, {i: [0, 1] for i in range(6)})
+        # Each request carried its own Task's seed.
+        self.assertEqual(sorted(b["seed"] for b in engine.bodies), sorted([42 + i for i in range(6)] * 2))
+
+    def test_peak_and_average_concurrency_from_a_concurrent_run(self):
+        from aria_ta4_phase2.metrics.aggregator import compute_metrics
+        FakeAgent.solve_delay_s = 0.3
+        run_dir = run_putnambench.run(self.config)
+        records = self.read_records(run_dir)
+        wall = json.loads((run_dir / "run_summary.json").read_text())["wall_time_s"]
+        extras = compute_metrics(n=6, records=records, rows=[], wall_time_s=wall, eval_judge="g",
+                                 hardware={}, requested_concurrency=3)["putnambench"]
+        self.assertEqual(extras["requested_concurrency"], 3)
+        self.assertEqual(extras["peak_task_concurrency"], 3)
+        expected = sum(r["wall_time_s"] for r in records) / wall
+        self.assertAlmostEqual(extras["average_task_concurrency"], max(1.0, expected))
+        self.assertGreater(extras["average_task_concurrency"], 1.5)  # 6 Tasks of 0.3 s in about 0.6 s
+        self.assertLessEqual(extras["average_task_concurrency"], 3.0)
 
 
 if __name__ == "__main__":

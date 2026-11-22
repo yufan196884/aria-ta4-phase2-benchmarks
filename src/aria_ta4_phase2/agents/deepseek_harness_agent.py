@@ -33,7 +33,9 @@ class DeepSeekHarnessAgent:
         patch: str | Path,
         max_tokens: int = 8192,
         reasoning_effort: str | None = None,
+        env: dict[str, str] | None = None,
     ):
+        """``env`` is added to the runtime subprocess's environment (on top of the caller's)."""
         if max_tokens < 1:
             raise ValueError("max_tokens must be positive")
         self.provider = provider
@@ -43,6 +45,7 @@ class DeepSeekHarnessAgent:
         self.patch = str(Path(patch).resolve())
         self.max_tokens = max_tokens
         self.reasoning_effort = reasoning_effort
+        self.env = dict(env or {})
         self._runtime: Any = None
 
     def __enter__(self) -> "DeepSeekHarnessAgent":
@@ -68,6 +71,7 @@ class DeepSeekHarnessAgent:
             dsh_home=self.dsh_home,
             profile="sdk-minimal",
             patches=(self.patch,),
+            env=dict(self.env),
         )
         runtime.__enter__()
         self._runtime = runtime
