@@ -1,6 +1,6 @@
 # DeepSeek Harness integration: CPU-agent pilot
 
-This integration retains the three-part EIDF architecture:
+This integration uses a three-part architecture (on EIDF, see the [deployment recipes](../deploy/eidf/README.md)):
 
 1. **GPU model service**: GLM-5.3-Flash on vLLM/SGLang with an OpenAI-compatible `/v1` endpoint.
 2. **CPU Lean service**: Kimina 4.33.1 `/verify` endpoint.
@@ -152,7 +152,7 @@ Then grade the Run again. The Grader re-grades every Task and rewrites the Phase
 
 ## Plugin profile
 
-`configs/deepseek_harness/eidf.patch.yml` is an overlay on the official `sdk-minimal` profile. It:
+`configs/deepseek_harness/glm_openai.patch.yml` is an overlay on the official `sdk-minimal` profile. It:
 
 - Disables the default DeepSeek adapter, DeepSeek session-log upload, default persistent shell, and filesystem tool.
 - Adds a custom `openai-completions` provider pointing at the model service (through the runner's recording proxy), declares GLM as a reasoning model, and sets the GLM chat-template thinking kwargs.

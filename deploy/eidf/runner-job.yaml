@@ -1,0 +1,107 @@
+# =============================================================================
+# PutnamBench runner Job (CPU only, EIDF)
+#
+# Checks out this repo at ARIA_REPO_REF (with the pinned PutnamBench
+# submodule), installs it with the DeepSeek Harness extra, and runs
+#
+#   python -m aria_ta4_phase2.runners.$ARIA_RUNNER $ARIA_ARGS
+#
+# from the checkout. By default that is a Run of the mounted run config
+# (ConfigMap aria-run-config, key run.yaml). Results go to the run config's
+# results_root, /results on aria-results-pvc. The log ends with
+# "Run written to /results/...".
+#
+# To resume a Run instead, set
+#   ARIA_RUNNER: resume_putnambench
+#   ARIA_ARGS:   /results/<model>/.../<timestamp>
+# and use the SAME ARIA_REPO_REF: the resume refuses a different prompt,
+# harness patch or PutnamBench commit.
+#
+# Prerequisites (deploy/eidf/README.md): the vLLM and Verifier Services are
+# up, aria-results-pvc exists, the ConfigMap aria-run-config holds the run
+# config, and the Secret aria-github-token holds a read-only GitHub token for
+# this private repo (key `token`).
+#
+# No GPU: the agents only call the serving engine over HTTP. The DeepSeek
+# Harness SDK bundles its own runtime, so no Node.js is needed. Pod needs
+# egress to github.com and PyPI.
+# =============================================================================
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: aria-putnambench-run-
+  namespace: eidf230ns
+  labels:
+    app: aria-putnambench-run
+    kueue.x-k8s.io/queue-name: eidf230ns-user-queue
+spec:
+  completions: 1
+  parallelism: 1
+  # Never retry the whole Job: a second attempt would start a NEW Run
+  # directory. Resume the Run instead (see above).
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: aria-putnambench-run
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: runner
+          image: python:3.12-bookworm
+          workingDir: /work
+          env:
+            - name: ARIA_REPO_REF
+              value: main            # branch, tag or commit SHA
+            - name: ARIA_RUNNER
+              value: run_putnambench
+            - name: ARIA_ARGS
+              value: --config /config/run.yaml
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: aria-github-token
+                  key: token
+            - name: PIP_NO_CACHE_DIR
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              repo=github.com/yufan196884/aria-ta4-phase2-benchmarks.git
+              git init -q repo && cd repo
+              git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+                fetch -q --depth 1 "https://$repo" "$ARIA_REPO_REF"
+              git checkout -q FETCH_HEAD
+              git submodule update --init --recursive -q
+              echo "aria repo ${ARIA_REPO_REF} at $(git rev-parse HEAD)"
+              echo "PutnamBench at $(git -C third_party/PutnamBench rev-parse HEAD)"
+              python -m pip install -q -e '.[harness]'
+              exec python -m "aria_ta4_phase2.runners.${ARIA_RUNNER}" ${ARIA_ARGS}
+          resources:
+            requests:
+              cpu: "4"
+              memory: 8Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+          volumeMounts:
+            - name: run-config
+              mountPath: /config
+              readOnly: true
+            - name: results
+              mountPath: /results
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: run-config
+          configMap:
+            name: aria-run-config
+        - name: results
+          persistentVolumeClaim:
+            claimName: aria-results-pvc
+        - name: work
+          emptyDir: {}

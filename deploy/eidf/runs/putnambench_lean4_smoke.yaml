@@ -1,0 +1,41 @@
+# EIDF N = 1 smoke Run config, mounted into the runner Job as /config/run.yaml:
+#
+#   kubectl -n eidf230ns create configmap aria-run-config \
+#     --from-file=run.yaml=deploy/eidf/runs/putnambench_lean4_smoke.yaml
+#
+# Same fields as configs/runs/putnambench_lean4.yaml; only the EIDF-specific
+# values differ: in-cluster Service URLs (vllm-glm53-flash.yaml,
+# kimina-verifier.yaml) and results on the results PVC. Relative paths are
+# relative to the repo checkout, the runner Job's working directory.
+language: lean4
+n: 1                       # smoke Run; use 100 for the milestone Run
+model: glm-5.3-flash       # vLLM --served-model-name
+llm_base_url: http://vllm-glm53-flash:18083/v1
+verifier_url: http://kimina-verifier:8000
+engine: vllm
+accelerator: H100
+accelerator_count: 8       # vLLM --tensor-parallel-size 8
+concurrency: 1             # keep replicas x LEAN_SERVER_MAX_REPLS >= this
+engine_version: null       # fill in from the vLLM pod log (nightly tag)
+precision: fp8             # native FP8 checkpoint
+cpu_type: null
+num_cpus: null
+rent_usd_per_gpu_hour: null
+engine_metrics_url: http://vllm-glm53-flash:18083/metrics
+engine_metrics_interval_s: 60
+context_window: 1048576    # must equal vLLM --max-model-len
+max_output_tokens_per_request: 8192
+results_root: /results     # aria-results-pvc mount
+putnambench_root: third_party/PutnamBench
+harness_patch: configs/deepseek_harness/glm_openai.patch.yml
+wall_clock_cap_s: 3600
+token_cap: null
+verify_lean_timeout_s: 60
+temperature: 1.0
+top_p: null
+seed_base: 42
+thinking: true
+preserve_thinking: true
+compaction_threshold_ratio: 0.8
+compaction_headroom_tokens: 65536
+compaction_retain_ratio: 0.16

@@ -54,7 +54,7 @@ class RunConfig:
     max_output_tokens_per_request: int = _field("Max output tokens per model request", 8192)
     results_root: str = _field("Root directory for Run directories", "results")
     putnambench_root: str = _field("PutnamBench checkout", "third_party/PutnamBench")
-    harness_patch: str = _field("DeepSeek Harness profile patch", "configs/deepseek_harness/eidf.patch.yml")
+    harness_patch: str = _field("DeepSeek Harness profile patch", "configs/deepseek_harness/glm_openai.patch.yml")
     # Task budget.
     wall_clock_cap_s: float = _field("Per-Task wall-clock cap in seconds; the Task stops when it is hit", 3600.0)
     token_cap: Optional[int] = _field(

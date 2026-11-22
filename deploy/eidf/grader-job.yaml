@@ -1,0 +1,86 @@
+# =============================================================================
+# PutnamBench Grader Job (CPU only, EIDF)
+#
+# Grades a finished Run on the Grader's own Verifier instance
+# (kimina-grader.yaml), then writes the Phase 1 metadata_, metrics_ and
+# output-data_ files into the Run directory (docs/grader.md, docs/metrics.md):
+#
+#   python -m aria_ta4_phase2.runners.grade_putnambench $RUN_DIR \
+#       --verifier-url http://kimina-grader:8000
+#
+# Set RUN_DIR to the path the runner logged ("Run written to /results/...").
+# Use the SAME ARIA_REPO_REF as the Run: the Grader checks each PutnamBench
+# file against the SHA-256 recorded with the Run. The Job fails (exit 1) if a
+# Task hit a Verifier failure (grader_error); create it again to re-grade.
+# =============================================================================
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: aria-putnambench-grade-
+  namespace: eidf230ns
+  labels:
+    app: aria-putnambench-grade
+    kueue.x-k8s.io/queue-name: eidf230ns-user-queue
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        app: aria-putnambench-grade
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: grader
+          image: python:3.12-bookworm
+          workingDir: /work
+          env:
+            - name: ARIA_REPO_REF
+              value: main            # same ref as the Run
+            - name: RUN_DIR
+              value: /results/glm-5.3-flash/putnambench-lean4/H100-x-8/vllm/concurrency-1/REPLACE_WITH_TIMESTAMP
+            - name: GRADER_VERIFIER_URL
+              value: http://kimina-grader:8000
+            - name: GITHUB_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: aria-github-token
+                  key: token
+            - name: PIP_NO_CACHE_DIR
+              value: "1"
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -euo pipefail
+              repo=github.com/yufan196884/aria-ta4-phase2-benchmarks.git
+              git init -q repo && cd repo
+              git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+                fetch -q --depth 1 "https://$repo" "$ARIA_REPO_REF"
+              git checkout -q FETCH_HEAD
+              git submodule update --init --recursive -q
+              echo "aria repo ${ARIA_REPO_REF} at $(git rev-parse HEAD)"
+              python -m pip install -q -e .
+              exec python -m aria_ta4_phase2.runners.grade_putnambench "$RUN_DIR" \
+                --verifier-url "$GRADER_VERIFIER_URL"
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              cpu: "2"
+              memory: 4Gi
+          volumeMounts:
+            - name: results
+              mountPath: /results
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: results
+          persistentVolumeClaim:
+            claimName: aria-results-pvc
+        - name: work
+          emptyDir: {}

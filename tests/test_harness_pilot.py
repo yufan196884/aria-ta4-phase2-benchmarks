@@ -27,7 +27,7 @@ class FakeRuntime:
 
 class HarnessAgentTests(unittest.TestCase):
     def test_agent_requires_context_manager(self):
-        agent = DeepSeekHarnessAgent(provider="eidf-glm", model="glm-local", workspace=".", dsh_home=".", patch=".")
+        agent = DeepSeekHarnessAgent(provider="glm-openai", model="glm-local", workspace=".", dsh_home=".", patch=".")
         with self.assertRaises(RuntimeError):
             agent.solve("x", "Prove True")
 

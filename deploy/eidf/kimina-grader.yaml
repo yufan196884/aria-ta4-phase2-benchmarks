@@ -1,0 +1,81 @@
+# =============================================================================
+# Kimina Lean 4.33.1 Verifier instance for the Grader (EIDF)
+#
+# Namespace:     eidf230ns
+# Image:         same image as kimina-verifier.yaml (edit `image` to match)
+# Service:       kimina-grader
+# Grader flag:   --verifier-url http://kimina-grader:8000
+# Runbook:       deploy/eidf/README.md
+#
+# A second, separate instance so grading never shares REPLs with the agents'
+# verify_lean calls (docs/grader.md). The Grader compiles one Final submission
+# at a time, so one REPL is enough whatever the Run's concurrency. Its compile
+# limit is 600 s (configs/grader/putnambench_lean4.yaml), hence the longer
+# LEAN_SERVER_MAX_WAIT. It only needs to be up while grading.
+# =============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: kimina-grader
+  namespace: eidf230ns
+spec:
+  type: ClusterIP
+  selector:
+    app: kimina-grader
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: 8000
+
+---
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: kimina-grader-
+  namespace: eidf230ns
+  labels:
+    app: kimina-grader
+    kueue.x-k8s.io/queue-name: eidf230ns-user-queue
+spec:
+  parallelism: 1
+  completions: 1
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: kimina-grader
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: kimina
+          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: LEAN_SERVER_MAX_REPLS
+              value: "1"
+            - name: LEAN_SERVER_MAX_REPL_MEM
+              value: 64G
+            - name: LEAN_SERVER_MAX_WAIT
+              value: "600"
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

@@ -1,0 +1,120 @@
+# =============================================================================
+# Kimina Lean 4.33.1 Verifier for the agent's verify_lean tool calls (EIDF)
+#
+# Namespace:     eidf230ns
+# Image:         aria-kimina-lean:4.33.1, built as in docs/lean_server.md and
+#                pushed to a registry the cluster can pull from (edit `image`).
+# Service:       kimina-verifier
+# Run config:    verifier_url: http://kimina-verifier:8000
+# CPU only:      no GPUs; keep it off the vLLM pod.
+# Runbook:       deploy/eidf/README.md
+#
+# The Grader uses its OWN instance (kimina-grader.yaml), so grading never
+# competes with the agents' calls.
+#
+# -----------------------------------------------------------------------------
+# Sizing for the requested concurrency c
+# -----------------------------------------------------------------------------
+# Each Task waits for its verify_lean result before its next model turn, so at
+# most about c Lean checks are in flight at once. Provide at least c REPLs:
+#
+#     replicas x LEAN_SERVER_MAX_REPLS >= c
+#
+# - LEAN_SERVER_MAX_REPLS: Lean REPLs per pod (requests beyond that wait in
+#   Kimina, up to LEAN_SERVER_MAX_WAIT seconds; the wait counts toward the
+#   agent's verify_lean_timeout_s).
+# - replicas: set BOTH `parallelism` and `completions` below. The Service
+#   spreads requests over the pods; /verify is stateless, so any pod can serve
+#   any request.
+# - Per-pod resources: about 2 CPUs and 8Gi of real memory per REPL (a Mathlib
+#   import alone uses several GiB), plus 6 CPUs / 8Gi for the server and Lean
+#   startup. So cpu = 2 x MAX_REPLS + 6 and memory = 8Gi x MAX_REPLS + 8Gi.
+#   With one REPL that is the locally validated 8 CPUs / 16g.
+# - LEAN_SERVER_MAX_REPL_MEM is Kimina's per-REPL RLIMIT_AS (virtual address
+#   space), NOT real memory. 64G is the locally validated value; 3G failed with
+#   "Failed to run header on REPL". Leave it; real memory is the pod limit.
+#
+# Starting points (validate with a load test before trusting them):
+#
+#     c       replicas  MAX_REPLS  cpu  memory
+#     1       1         1          8    16Gi   (as below: N = 1 smoke Run)
+#     4       1         4          14   40Gi
+#     8       2         4          14   40Gi   (per pod)
+#     16      4         4          14   40Gi   (per pod)
+#
+# Prefer more pods with <= 4 REPLs each over one large pod: a crashed pod
+# then takes down fewer in-flight checks.
+#
+# Like vLLM, this is a Kueue-admitted Job that stays active while serving.
+# Delete it when the Run (or its resume) has finished.
+# =============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: kimina-verifier
+  namespace: eidf230ns
+spec:
+  type: ClusterIP
+  selector:
+    app: kimina-verifier
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: 8000
+
+---
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: kimina-verifier-
+  namespace: eidf230ns
+  labels:
+    app: kimina-verifier
+    kueue.x-k8s.io/queue-name: eidf230ns-user-queue
+spec:
+  # replicas: keep parallelism == completions.
+  parallelism: 1
+  completions: 1
+  backoffLimit: 4
+  template:
+    metadata:
+      labels:
+        app: kimina-verifier
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: kimina
+          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: LEAN_SERVER_MAX_REPLS
+              value: "1"
+            - name: LEAN_SERVER_MAX_REPL_MEM
+              value: 64G
+            - name: LEAN_SERVER_MAX_WAIT
+              value: "120"
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          # Mathlib loads lazily on the first request; the port opens early.
+          readinessProbe:
+            tcpSocket:
+              port: 8000
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "8"
+              memory: 16Gi
+            limits:
+              cpu: "8"
+              memory: 16Gi
+          # Lean source is untrusted code: same restrictions as the validated
+          # `docker run --cap-drop=ALL --security-opt=no-new-privileges`.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]

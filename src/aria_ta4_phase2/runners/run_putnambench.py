@@ -39,7 +39,7 @@ from aria_ta4_phase2.serving.recording_proxy import RecordingProxy, Sampling
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
 
-HARNESS_PROVIDER = "eidf-glm"  # provider name defined in the harness patch
+HARNESS_PROVIDER = "glm-openai"  # provider name defined in the harness patch
 # Reasoning efforts the harness patch declares for GLM ("off" -> enable_thinking=false).
 THINKING_ON_EFFORT = "high"
 THINKING_OFF_EFFORT = "off"
