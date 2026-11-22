@@ -67,12 +67,12 @@ This repository is **not** a fork: the main repository does not yet exist. See `
 
 ## Status
 
-Scaffold plus Lean verification HTTP adapter and optional DeepSeek Harness integration pilot. GPU serving deployment, official PutnamBench grading, and benchmark throughput instrumentation are not yet implemented.
+Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. GPU serving deployment, official PutnamBench grading, and benchmark throughput instrumentation are not yet implemented.
 
 ## Lean 4 proof verification (PutnamBench)
 
 The PutnamBench runner uses a separate CPU-based Kimina Lean verification service, pinned to PutnamBench's Lean/Mathlib 4.33.1 environment. See [docs/lean_server.md](docs/lean_server.md) for Docker setup, verification requests, Kubernetes guidance and integrity checks. The adapter is in `src/aria_ta4_phase2/serving/lean_client.py`, and the transport smoke test is `scripts/smoke_lean.py`.
 
-## Optional DeepSeek Harness agent pilot
+## Running PutnamBench with DeepSeek Harness
 
-A separate, CPU-side DeepSeek Harness backend is available as a **pilot** (not yet a full PutnamBench evaluation): [docs/deepseek_harness.md](docs/deepseek_harness.md). It connects a custom model provider to vLLM/SGLang and forwards a single MCP Lean tool to Kimina. Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the pilot walkthrough. Formal proof grading and GPU throughput metrics are **not yet implemented**.
+The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Formal proof grading and GPU throughput metrics are **not yet implemented**.

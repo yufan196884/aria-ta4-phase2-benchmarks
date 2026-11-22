@@ -1,0 +1,86 @@
+"""Run config and CLI resolution, without a live model or Verifier."""
+import contextlib
+import io
+from datetime import datetime, timezone
+from pathlib import Path
+import tempfile
+import unittest
+
+from aria_ta4_phase2.runners.run_config import resolve_config, run_dir_for
+from aria_ta4_phase2.runners.run_putnambench import parse_config
+from aria_ta4_phase2.tasks.putnambench import LanguageNotImplementedError
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BASE = {
+    "language": "lean4", "n": 100, "model": "glm-5.3-flash",
+    "llm_base_url": "http://localhost:8000/v1", "verifier_url": "http://localhost:8001",
+    "engine": "vllm", "accelerator": "H100", "accelerator_count": 8,
+}
+
+
+class ResolveConfigTests(unittest.TestCase):
+    def test_defaults_applied(self):
+        config = resolve_config(BASE, {})
+        self.assertEqual(config.concurrency, 1)
+        self.assertEqual(config.results_root, "results")
+
+    def test_cli_overrides_win_and_none_is_ignored(self):
+        config = resolve_config(BASE, {"n": 1, "engine": "sglang", "model": None})
+        self.assertEqual((config.n, config.engine, config.model), (1, "sglang", "glm-5.3-flash"))
+
+    def test_missing_required(self):
+        values = dict(BASE)
+        del values["llm_base_url"]
+        with self.assertRaisesRegex(ValueError, "llm_base_url"):
+            resolve_config(values, {})
+
+    def test_unknown_field(self):
+        with self.assertRaisesRegex(ValueError, "Unknown run config field"):
+            resolve_config({**BASE, "temprature": 1.0}, {})
+
+    def test_bad_values(self):
+        with self.assertRaisesRegex(ValueError, "positive"):
+            resolve_config(BASE, {"n": 0})
+        with self.assertRaisesRegex(ValueError, "integer"):
+            resolve_config({**BASE, "n": "lots"}, {})
+        with self.assertRaisesRegex(ValueError, "URL"):
+            resolve_config({**BASE, "verifier_url": "lean-server:8000"}, {})
+
+    def test_unimplemented_language(self):
+        with self.assertRaisesRegex(LanguageNotImplementedError, "not implemented"):
+            resolve_config(BASE, {"language": "coq"})
+
+    def test_run_dir_layout(self):
+        config = resolve_config({**BASE, "model": "zai-org/GLM-5.3-Flash"}, {})
+        stamp = datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            run_dir_for(config, stamp),
+            Path("results/zai-org_GLM-5.3-Flash/putnambench-lean4/H100-x-8/vllm/concurrency-1/20261122T120000Z"),
+        )
+
+
+class ParseConfigTests(unittest.TestCase):
+    def test_yaml_plus_cli_flags(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "run.yaml"
+            path.write_text("\n".join(f"{k}: {v}" for k, v in BASE.items()) + "\n", encoding="utf-8")
+            config = parse_config(["--config", str(path), "--n", "1", "--accelerator-count", "4",
+                                   "--llm-base-url", "http://10.0.0.5:8000/v1"])
+        self.assertEqual(config.n, 1)
+        self.assertEqual(config.accelerator_count, 4)
+        self.assertEqual(config.llm_base_url, "http://10.0.0.5:8000/v1")
+
+    def test_cli_error_exits(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "run.yaml"
+            path.write_text("language: isabelle\n", encoding="utf-8")
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                parse_config(["--config", str(path)])
+
+    def test_shipped_config_resolves(self):
+        config = parse_config(["--config", str(REPO_ROOT / "configs/runs/putnambench_lean4.yaml")])
+        self.assertEqual((config.language, config.n), ("lean4", 100))
+
+
+if __name__ == "__main__":
+    unittest.main()

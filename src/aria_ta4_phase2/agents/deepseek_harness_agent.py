@@ -5,6 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+try:
+    from deepseek_harness import DeepSeekHarness  # optional dependency: pip install -e '.[harness]'
+except ImportError:  # pragma: no cover - exercised only without the SDK
+    DeepSeekHarness = None
+
 
 @dataclass(frozen=True)
 class HarnessTaskResult:
@@ -39,7 +44,8 @@ class DeepSeekHarnessAgent:
         self._runtime: Any = None
 
     def __enter__(self) -> "DeepSeekHarnessAgent":
-        from deepseek_harness import DeepSeekHarness  # optional dependency
+        if DeepSeekHarness is None:
+            raise RuntimeError("DeepSeek Harness SDK not installed: pip install -e '.[harness]'")
         Path(self.dsh_home).mkdir(parents=True, exist_ok=True)
         self._runtime = DeepSeekHarness(
             provider=self.provider,
