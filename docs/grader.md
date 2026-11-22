@@ -37,7 +37,7 @@ The agent's own `verify_lean` results are never read.
 
 The answer is **not** compared with the reference, following the PutnamBench protocol. For answer-style Problems, the submitted `*_solution` body is recorded next to the reference answer (the comment after `*_solution` in the original file), and Solved ones are listed in `grading.json` under `answer_review` for manual review of degenerate answers.
 
-Before grading, the Grader checks that each PutnamBench file still has the SHA-256 recorded for its Task. It refuses to grade a Run that has no `run_summary.json` (an unfinished Run).
+Before grading, the Grader checks that each PutnamBench file still has the SHA-256 recorded for its Task. It refuses to grade a Run that has no `run_summary.json` (an unfinished Run; [resume](deepseek_harness.md#resuming-a-run) it first). After a resume, grade the Run again: the resume clears the previous grading.
 
 ## Outputs (in the Run directory)
 

@@ -19,10 +19,12 @@ from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha2
 
 
 class FakeAgent:
-    """Stub agent. Problems in ``hang`` block until aborted; ``finish_error`` ends with reason 'error'."""
+    """Stub agent. Problems in ``hang`` block until aborted; ``finish_error`` ends with reason 'error';
+    ``engine_down`` raise a transport error."""
     messages: list[str] = []
     kwargs: dict = {}
     hang: set[str] = set()
+    engine_down: set[str] = set()
     finish_error: set[str] = set()
     events: list[str] = []
     start_failures = 0  # the next N start() calls inside the Run raise
@@ -91,7 +93,7 @@ class FakeAgent:
         if task_id in FakeAgent.hang:
             self._aborted.wait(10)
             raise ConnectionError("DeepSeek Harness runtime closed")
-        if task_id.endswith("b1"):
+        if task_id in FakeAgent.engine_down:
             raise ConnectionError("engine down")
         if task_id in FakeAgent.finish_error:
             return HarnessTaskResult(task_id, "provider returned 500", "error", "s-" + task_id, 2)
@@ -120,6 +122,7 @@ class RunTestCase(unittest.TestCase):
         FakeAgent.messages = []
         FakeAgent.kwargs = {}
         FakeAgent.hang = set()
+        FakeAgent.engine_down = {"putnam_1962_b1"}
         FakeAgent.finish_error = set()
         FakeAgent.events = []
         FakeAgent.start_failures = 0

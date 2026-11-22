@@ -118,6 +118,10 @@ def build_phase1_metadata(run_meta: dict[str, Any], metrics: dict[str, Any], suf
             "agent_settings": run_meta.get("agent_settings"),
             "grading": run_meta.get("grading"),
             "graded": run_meta.get("graded"),
+            "retry_count": run_meta.get("retry_count", 0),
+            "retried_problem_ids": run_meta.get("retried_problem_ids", []),
+            "resumes": [{k: v for k, v in r.items() if k != "sessions_before"}
+                        for r in run_meta.get("resumes", [])],
             "started_at": run_meta.get("started_at"),
             "run_config": config,
             "agentcap_formulas_commit": AGENTCAP_COMMIT,
@@ -155,11 +159,21 @@ def output_data_row(record: dict[str, Any], totals: TaskTotals) -> dict[str, Any
         "cached_tokens": totals.cached_tokens,
         "requests_by_kind": totals.by_kind,
         "failed_requests": totals.failed_requests,
+        "retries": int(record.get("retries") or 0),
     }
     for key in ("submitted_solution", "reference_solution"):
         if key in record:
             row[key] = record[key]
     return row
+
+
+def retry_metrics(run_meta: dict[str, Any]) -> dict[str, Any]:
+    """``metrics_.putnambench`` retry fields, from the resumes recorded in ``metadata.json``."""
+    return {
+        "retry_count": run_meta.get("retry_count", 0),
+        "retried_problem_ids": run_meta.get("retried_problem_ids", []),
+        "resumes": len(run_meta.get("resumes", [])),
+    }
 
 
 def write_phase1_files(run_dir: Path) -> dict[str, Path]:
@@ -189,6 +203,7 @@ def write_phase1_files(run_dir: Path) -> dict[str, Path]:
         verifier_calls=verifier_calls, requested_concurrency=config["concurrency"],
         rent_usd_per_gpu_hour=config.get("rent_usd_per_gpu_hour"),
     )
+    metrics["putnambench"].update(retry_metrics(run_meta))
     suffix = file_suffix(run_meta)
     metadata = build_phase1_metadata(run_meta, metrics, suffix, eval_judge)
     totals = task_totals(rows)
