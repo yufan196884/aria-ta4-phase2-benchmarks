@@ -48,7 +48,7 @@ METRIC_DEFINITIONS: dict[str, str] = {
     "output_throughput_tok_s": "Tokens/s per user: total output_tokens / total decode_time_s over the "
                                "requests used for tpot (= 1 / tpot).",
     "e2e_s": "Run wall time as the runner measured it (run_summary.json wall_time_s): all Tasks, "
-             "excluding grading.",
+             "excluding grading. For a resumed Run, the sum of the runner sessions' wall times.",
     "avg_e2e_latency_s": "Mean Task latency (wall_time_s from agent-session start to stop), over every "
                          "Task with a record whatever its status. Grading is excluded, unlike Phase 1 "
                          "whose latency included the LLM judge.",
@@ -67,6 +67,9 @@ METRIC_DEFINITIONS: dict[str, str] = {
                                "the Task of its concurrency slot that was running when it started.",
     "tool_wait_s": "Per Task: wall_time_s - sum of its model requests' request_latency_s, floored at 0 "
                    "(Putnam-specific addition).",
+    "retry_count": "Number of times an errored Task (infrastructure failure) was re-run from scratch by a "
+                   "resume, over all resumes; retried_problem_ids lists those Tasks. Only the last attempt "
+                   "of a Task counts in every metric; task success stays out of N (Putnam-specific addition).",
     "requested_concurrency": "The run config's concurrency: the most Tasks the runner lets run at once.",
     "peak_task_concurrency": "Largest number of Tasks running at once, from Task started_at/ended_at "
                              "(observed_max_concurrency). The reported operating point.",

@@ -38,6 +38,10 @@ _Avoid_: Timeout, max tokens
 How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it), `token_cap_exhausted` (its generated tokens reached the token cap) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
 _Avoid_: Result, outcome (for this field)
 
+**Resume**:
+Re-running, from scratch, only the Tasks of a Run whose status is `error` and those that never ended. Other Tasks are kept, so a model failure is never retried. The retry count is the number of errored-Task re-runs.
+_Avoid_: Retry run, rerun (for the whole Run)
+
 **Context window**:
 The maximum number of tokens a single model request may hold. It is not a Task budget, because the harness compacts history to stay under it.
 _Avoid_: Token budget, max length

@@ -191,7 +191,7 @@ def run(config: RunConfig) -> Path:
     start = time.perf_counter()
     detailed_results = run_dir / detailed_results_name(config, started_at)
     with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
-        status_counts = _run_tasks(config, problems, run_dir, workspace, proxy)
+        status_counts = _run_tasks(config, list(enumerate(problems)), run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start
     (run_dir / "run_summary.json").write_text(json.dumps({
@@ -205,14 +205,18 @@ def run(config: RunConfig) -> Path:
     return run_dir
 
 
-def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, workspace: Path,
-               proxy: RecordingProxy) -> dict[str, int]:
-    """Run every Task, up to ``config.concurrency`` at once, one record each; returns the count of each status.
+def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Path, workspace: Path,
+               proxy: RecordingProxy, *, dsh_home: Path | None = None, append: bool = False,
+               extra_fields: dict[int, dict[str, Any]] | None = None) -> dict[str, int]:
+    """Run the Tasks ``items`` (task index, Problem), up to ``config.concurrency`` at once, one record each;
+    returns the count of each status among them.
 
-    Records are appended to ``tasks.jsonl`` as Tasks end, then sorted by task index.
+    Records are written to ``tasks.jsonl`` as Tasks end (after the records already there when ``append``),
+    then the file is sorted by task index. ``extra_fields`` adds fields to the record of a task index.
+    ``dsh_home`` holds the slots' session stores (default ``<run_dir>/dsh-home``).
     """
     counts = {status: 0 for status in task_budget.TASK_STATUSES}
-    queue = iter(enumerate(problems))
+    queue = iter(items)
     lock = threading.Lock()
     stop = threading.Event()  # set when a slot fails outside any Task, so the others take no new Task
     failures: list[BaseException] = []
@@ -222,7 +226,7 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
     def slot_worker(slot: int, out: Any) -> None:
         nonlocal done
         try:
-            with _slot_agent(config, run_dir, workspace, proxy, slot) as agent:
+            with _slot_agent(config, run_dir, workspace, proxy, slot, dsh_home) as agent:
                 while not stop.is_set():
                     with lock:
                         item = next(queue, None)
@@ -230,19 +234,20 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
                         return
                     index, problem = item
                     record = _run_one_task(config, agent, proxy, slot, index, problem)
+                    record.update((extra_fields or {}).get(index, {}))
                     with lock:
                         out.write(json.dumps(record, ensure_ascii=False) + "\n")
                         out.flush()
                         counts[record["status"]] += 1
                         done += 1
-                        print(f"[{done}/{len(problems)}] {problem.problem_id}: {record['status']}", flush=True)
+                        print(f"[{done}/{len(items)}] {problem.problem_id}: {record['status']}", flush=True)
         except BaseException as exc:  # re-raised in the main thread
             stop.set()
             with lock:
                 failures.append(exc)
 
-    slots = min(config.concurrency, len(problems))
-    with tasks_path.open("w", encoding="utf-8") as out:
+    slots = min(config.concurrency, len(items))
+    with tasks_path.open("a" if append else "w", encoding="utf-8") as out:
         threads = [threading.Thread(target=slot_worker, args=(slot, out), name=f"task-slot-{slot}", daemon=True)
                    for slot in range(slots)]
         for thread in threads:
@@ -256,11 +261,11 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
 
 
 def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: RecordingProxy,
-                slot: int) -> harness_agent.DeepSeekHarnessAgent:
+                slot: int, dsh_home: Path | None = None) -> harness_agent.DeepSeekHarnessAgent:
     """The Harness runtime of one concurrency slot: its own proxy route, session store and slot label."""
     return harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
-        workspace=workspace, dsh_home=run_dir / "dsh-home" / f"slot-{slot}",
+        workspace=workspace, dsh_home=(dsh_home or run_dir / "dsh-home") / f"slot-{slot}",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
         reasoning_effort=reasoning_effort(config),
         env=harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG, slot=slot),
