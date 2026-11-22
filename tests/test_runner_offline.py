@@ -15,9 +15,10 @@ from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha2
 
 class FakeAgent:
     messages: list[str] = []
+    kwargs: dict = {}
 
     def __init__(self, **kwargs):
-        self.kwargs = kwargs
+        FakeAgent.kwargs = kwargs
 
     def __enter__(self):
         return self
@@ -50,6 +51,7 @@ class OfflineRunTests(unittest.TestCase):
             "putnambench_root": str(root / "pb"), "harness_patch": str(patch),
         }, {})
         FakeAgent.messages = []
+        FakeAgent.kwargs = {}
         self.patches = [
             mock.patch("aria_ta4_phase2.agents.deepseek_harness_agent.DeepSeekHarnessAgent", FakeAgent),
             mock.patch.object(run_putnambench, "putnambench_commit", return_value="abc123"),
@@ -78,6 +80,35 @@ class OfflineRunTests(unittest.TestCase):
         records = [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
         self.assertEqual([r["status"] for r in records], ["completed", "completed", "error"])
         self.assertIn("theorem putnam_1962_a1 : True :=\n  sorry\n", FakeAgent.messages[0])
+
+    def test_agent_settings_recorded_and_passed_to_harness(self):
+        run_dir = run_putnambench.run(self.config)
+        settings = json.loads((run_dir / "metadata.json").read_text())["agent_settings"]
+        self.assertEqual(settings["verify_lean"]["timeout_s"], 60.0)
+        self.assertEqual(settings["sampling"]["temperature"], 1.0)
+        self.assertIsNone(settings["sampling"]["top_p"])
+        self.assertEqual(settings["context_window"], 1_048_576)
+        self.assertTrue(settings["compaction"]["enabled"])
+        self.assertEqual(settings["compaction"]["threshold_tokens"], self.config.compaction_threshold_tokens())
+        self.assertIsNone(settings["turn_limit"])
+        self.assertTrue(settings["thinking"]["enabled"])
+        self.assertTrue(settings["thinking"]["reasoning_tokens_counted_as_output"])
+
+        records = [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
+        self.assertEqual([r["seed"] for r in records], [42, 43, 44])
+        self.assertTrue(all("output_tokens" in r["usage"] for r in records))
+        self.assertEqual(FakeAgent.kwargs["reasoning_effort"], "high")
+
+        import os
+        self.assertEqual(os.environ["LEAN_TOOL_TIMEOUT_S"], "60")
+        self.assertEqual(os.environ["LLM_CONTEXT_WINDOW"], "1048576")
+        self.assertEqual(os.environ["ARIA_PRESERVE_THINKING"], "true")
+        self.assertTrue(os.environ["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the sampling proxy
+        self.assertTrue(os.environ["LLM_BASE_URL"].endswith("/v1"))
+
+    def test_thinking_off_is_passed_to_harness(self):
+        run_putnambench.run(replace(self.config, thinking=False))
+        self.assertEqual(FakeAgent.kwargs["reasoning_effort"], "off")
 
     def test_refuses_to_overwrite_run_dir(self):
         stamp = datetime(2026, 1, 1, tzinfo=timezone.utc)

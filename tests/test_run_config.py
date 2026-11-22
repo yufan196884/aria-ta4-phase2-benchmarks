@@ -50,6 +50,41 @@ class ResolveConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(LanguageNotImplementedError, "not implemented"):
             resolve_config(BASE, {"language": "coq"})
 
+    def test_agent_setting_defaults(self):
+        config = resolve_config(BASE, {})
+        self.assertEqual(config.verify_lean_timeout_s, 60.0)
+        self.assertEqual((config.temperature, config.top_p, config.seed_base), (1.0, None, 42))
+        self.assertEqual(config.context_window, 1_048_576)
+        self.assertTrue(config.thinking and config.preserve_thinking)
+        self.assertEqual([config.task_seed(i) for i in (0, 1, 99)], [42, 43, 141])
+
+    def test_agent_settings_from_yaml_and_cli_strings(self):
+        config = resolve_config({**BASE, "top_p": 0.95, "thinking": False},
+                                {"temperature": "0.6", "seed_base": "7", "preserve_thinking": "false",
+                                 "verify_lean_timeout_s": "30"})
+        self.assertEqual((config.temperature, config.top_p, config.seed_base), (0.6, 0.95, 7))
+        self.assertEqual((config.thinking, config.preserve_thinking), (False, False))
+        self.assertEqual(config.verify_lean_timeout_s, 30.0)
+        self.assertIsNone(resolve_config({**BASE, "top_p": 0.9}, {"top_p": "null"}).top_p)
+
+    def test_bad_agent_settings(self):
+        for override, message in [
+            ({"verify_lean_timeout_s": 0}, "verify_lean_timeout_s"),
+            ({"top_p": 1.5}, "top_p"),
+            ({"temperature": -1}, "temperature"),
+            ({"thinking": "maybe"}, "true or false"),
+            ({"compaction_threshold_ratio": 1.2}, "compaction_threshold_ratio"),
+            ({"context_window": 70000}, "too small"),
+        ]:
+            with self.subTest(override=override), self.assertRaisesRegex(ValueError, message):
+                resolve_config({**BASE, **override}, {})
+
+    def test_compaction_threshold_tokens(self):
+        # min(0.8 * window, window - max output per request - headroom)
+        self.assertEqual(resolve_config(BASE, {}).compaction_threshold_tokens(), 838_860)
+        small = resolve_config(BASE, {"context_window": 131_072})
+        self.assertEqual(small.compaction_threshold_tokens(), 131_072 - 8192 - 65536)
+
     def test_run_dir_layout(self):
         config = resolve_config({**BASE, "model": "zai-org/GLM-5.3-Flash"}, {})
         stamp = datetime(2026, 11, 22, 12, 0, 0, tzinfo=timezone.utc)
@@ -80,6 +115,13 @@ class ParseConfigTests(unittest.TestCase):
     def test_shipped_config_resolves(self):
         config = parse_config(["--config", str(REPO_ROOT / "configs/runs/putnambench_lean4.yaml")])
         self.assertEqual((config.language, config.n), ("lean4", 100))
+        self.assertEqual(config, resolve_config({k: getattr(config, k) for k in BASE}, {}),
+                         "shipped config should spell out the documented defaults")
+
+    def test_cli_agent_setting_flags(self):
+        config = parse_config(["--config", str(REPO_ROOT / "configs/runs/putnambench_lean4.yaml"),
+                               "--top-p", "0.95", "--thinking", "false", "--verify-lean-timeout-s", "90"])
+        self.assertEqual((config.top_p, config.thinking, config.verify_lean_timeout_s), (0.95, False, 90.0))
 
 
 if __name__ == "__main__":

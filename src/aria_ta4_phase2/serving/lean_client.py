@@ -16,6 +16,10 @@ class LeanServerError(RuntimeError):
     """Verification service unavailable, timed out, or returned invalid JSON."""
 
 
+class LeanServerTimeout(LeanServerError):
+    """The verification request did not finish within the client timeout."""
+
+
 class KiminaLeanClient:
     def __init__(self, url: str | None = None, timeout: float = 180):
         self.url = (url or os.environ.get("LEAN_SERVER_URL", "http://127.0.0.1:8000")).rstrip("/")
@@ -25,6 +29,8 @@ class KiminaLeanClient:
         payload = {
             "codes": [{"custom_id": custom_id, "proof": code}],
             "infotree_type": "original",
+            # Kimina's own per-request limit, so Lean stops compiling when we stop waiting.
+            "timeout": max(1, int(self.timeout)),
         }
         req = urllib.request.Request(
             self.url + "/verify",
@@ -35,7 +41,13 @@ class KiminaLeanClient:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as response:
                 parsed = json.load(response)
-        except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        except TimeoutError as exc:
+            raise LeanServerTimeout(f"Lean verifier timed out after {self.timeout:g} s") from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, TimeoutError):
+                raise LeanServerTimeout(f"Lean verifier timed out after {self.timeout:g} s") from exc
+            raise LeanServerError(f"Lean verifier request failed: {exc}") from exc
+        except ValueError as exc:
             raise LeanServerError(f"Lean verifier request failed: {exc}") from exc
         if not isinstance(parsed, dict):
             raise LeanServerError("Unexpected Lean verifier response; expected JSON object")

@@ -32,6 +32,7 @@ class DeepSeekHarnessAgent:
         dsh_home: str | Path,
         patch: str | Path,
         max_tokens: int = 8192,
+        reasoning_effort: str | None = None,
     ):
         if max_tokens < 1:
             raise ValueError("max_tokens must be positive")
@@ -41,6 +42,7 @@ class DeepSeekHarnessAgent:
         self.dsh_home = str(Path(dsh_home).resolve())
         self.patch = str(Path(patch).resolve())
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self._runtime: Any = None
 
     def __enter__(self) -> "DeepSeekHarnessAgent":
@@ -51,6 +53,7 @@ class DeepSeekHarnessAgent:
             provider=self.provider,
             model=self.model,
             max_tokens=self.max_tokens,
+            reasoning_effort=self.reasoning_effort,
             cwd=self.workspace,
             dsh_home=self.dsh_home,
             profile="sdk-minimal",
