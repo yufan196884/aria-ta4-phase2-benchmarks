@@ -2,11 +2,14 @@
 from dataclasses import replace
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest import mock
+
+from fake_engine import FakeEngine, post
 
 from aria_ta4_phase2.agents.deepseek_harness_agent import HarnessTaskResult
 from aria_ta4_phase2.runners import run_putnambench
@@ -22,6 +25,7 @@ class FakeAgent:
     finish_error: set[str] = set()
     events: list[str] = []
     start_failures = 0  # the next N start() calls inside the Run raise
+    model_turns = 0  # streamed model requests each solve() sends through LLM_BASE_URL
 
     def __init__(self, **kwargs):
         FakeAgent.kwargs = kwargs
@@ -55,6 +59,9 @@ class FakeAgent:
         if not self.running:
             raise RuntimeError("runtime not running")
         FakeAgent.messages.append(prompt)
+        for _ in range(FakeAgent.model_turns):
+            post(os.environ["LLM_BASE_URL"] + "/chat/completions",
+                 {"model": "glm", "stream": True, "messages": [{"role": "user", "content": prompt}]})
         if task_id in FakeAgent.hang:
             self._aborted.wait(10)
             raise ConnectionError("DeepSeek Harness runtime closed")
@@ -88,6 +95,7 @@ class OfflineRunTests(unittest.TestCase):
         FakeAgent.finish_error = set()
         FakeAgent.events = []
         FakeAgent.start_failures = 0
+        FakeAgent.model_turns = 0
         self.patches = [
             mock.patch("aria_ta4_phase2.agents.deepseek_harness_agent.DeepSeekHarnessAgent", FakeAgent),
             mock.patch.object(run_putnambench, "putnambench_commit", return_value="abc123"),
@@ -135,12 +143,30 @@ class OfflineRunTests(unittest.TestCase):
         self.assertTrue(all("output_tokens" in r["usage"] for r in records))
         self.assertEqual(FakeAgent.kwargs["reasoning_effort"], "high")
 
-        import os
         self.assertEqual(os.environ["LEAN_TOOL_TIMEOUT_S"], "60")
         self.assertEqual(os.environ["LLM_CONTEXT_WINDOW"], "1048576")
         self.assertEqual(os.environ["ARIA_PRESERVE_THINKING"], "true")
-        self.assertTrue(os.environ["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the sampling proxy
+        self.assertTrue(os.environ["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the recording proxy
         self.assertTrue(os.environ["LLM_BASE_URL"].endswith("/v1"))
+
+    def test_model_requests_recorded_as_detailed_results(self):
+        engine = FakeEngine(chunk_delay_s=0)
+        self.addCleanup(engine.close)
+        FakeAgent.model_turns = 2
+        run_dir = run_putnambench.run(replace(self.config, llm_base_url=engine.base_url))
+        meta = json.loads((run_dir / "metadata.json").read_text())
+        self.assertRegex(meta["detailed_results_file"], r"^detailed-results_putnambench-lean4_\d{8}_\d{6}\.jsonl$")
+        rows = [json.loads(line) for line in (run_dir / meta["detailed_results_file"]).read_text().splitlines()]
+        # Tasks 0 and 1 send two requests each; task 2 (b1) fails after its two.
+        self.assertEqual([(r["example_index"], r["request_index"]) for r in rows],
+                         [(0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1)])
+        self.assertEqual([r["problem_id"] for r in rows[::2]],
+                         ["putnam_1962_a1", "putnam_1962_a2", "putnam_1962_b1"])
+        self.assertEqual({r["request_kind"] for r in rows}, {"agent"})
+        self.assertEqual([b["seed"] for b in engine.bodies], [42, 42, 43, 43, 44, 44])
+        records = [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
+        self.assertEqual([r["usage"]["requests"] for r in records], [2, 2, 2])
+        self.assertEqual(sum(r["output_tokens"] for r in rows), sum(r["usage"]["output_tokens"] for r in records))
 
     def test_thinking_off_is_passed_to_harness(self):
         run_putnambench.run(replace(self.config, thinking=False))

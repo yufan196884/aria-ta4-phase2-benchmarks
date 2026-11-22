@@ -6,7 +6,7 @@
 # config (runners/run_putnambench.py: harness_environment); the fallbacks only
 # apply when the patch is used by hand.
 # Sampling (temperature, top_p, seed) is NOT set here: the Harness has no such
-# setting, so the runner's local sampling proxy adds it to each request.
+# setting, so the runner's local recording proxy adds it to each request.
 # No turn limit: dsh-agent-loop has no step/turn cap and none is added here.
 - id: session-log-deepseek
   disabled: true
