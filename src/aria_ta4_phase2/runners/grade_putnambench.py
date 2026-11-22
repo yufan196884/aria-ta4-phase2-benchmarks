@@ -14,7 +14,9 @@ Writes, in the Run directory:
   ``submitted_solution`` and ``reference_solution``;
 - ``grading.json``: Grader version and config hash, environment, per-reason
   counts, task success out of N and the answers to review by hand;
-- ``metadata.json``: ``graded`` and a ``grading`` summary.
+- ``metadata.json``: ``graded`` and a ``grading`` summary;
+- the Phase 1 ``metadata_``, ``metrics_`` and ``output-data_`` files
+  (``aria_ta4_phase2.metrics.phase1_files``), next to the Run's ``detailed-results_``.
 
 Exit status is 1 if any Task hit a Verifier failure (``grader_error``): its
 verdict is not final, so re-run the Grader.
@@ -37,6 +39,7 @@ from aria_ta4_phase2.grading.lean_grader import (
     COMPILE_TIMEOUT, GRADER_ERROR, NO_SUBMISSION, GraderConfig, OriginalProblem, Verdict,
     compile_source, extract_final_submission, judge_compilation, not_solved, parse_original, precheck,
 )
+from aria_ta4_phase2.metrics.phase1_files import write_phase1_files
 from aria_ta4_phase2.runners import task_budget
 from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError, LeanServerTimeout
 from aria_ta4_phase2.tasks.putnambench import list_problems
@@ -201,6 +204,7 @@ def grade_run(run_dir: Path, verifier_url: str, grader_config: Path = DEFAULT_GR
         "task_latency": LATENCY_NOTE,
     }
     _write_atomic(metadata_path, json.dumps(metadata, indent=2) + "\n")
+    write_phase1_files(run_dir)
     return summary
 
 

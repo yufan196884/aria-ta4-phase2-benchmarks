@@ -5,9 +5,12 @@ Only a trusted controller may decide whether the original theorem was proved.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import json
 import os
 import re
-from typing import Any
+import time
+from typing import Any, Optional
 
 from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError, LeanServerTimeout
 
@@ -61,19 +64,46 @@ def tool_timeout_s() -> float:
     return value
 
 
-def verify_lean_code(code: str, client: KiminaLeanClient | None = None) -> dict[str, Any]:
+def verifier_call_log() -> Optional[str]:
+    """The Run's Verifier-call log the runner passes in ARIA_VERIFIER_CALL_LOG (None: not logged)."""
+    return os.getenv("ARIA_VERIFIER_CALL_LOG") or None
+
+
+def log_verifier_call(path: str, started_at: datetime, latency_s: float, result: dict[str, Any]) -> None:
+    """Append one Verifier call (start, latency, tool status) to the Run's log; never fails the tool call."""
+    entry = {"started_at": started_at.isoformat(), "latency_s": latency_s, "status": result.get("status")}
+    if result.get("error_type"):
+        entry["error_type"] = result["error_type"]
+    try:
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(json.dumps(entry) + "\n")
+    except OSError:
+        pass
+
+
+def verify_lean_code(code: str, client: KiminaLeanClient | None = None,
+                     call_log: Optional[str] = None) -> dict[str, Any]:
+    """Compile ``code`` on the Verifier; a call that reaches it is logged to ``call_log`` when given."""
     if not isinstance(code, str) or not code.strip():
         return {"status": "invalid_input", "detail": "Lean source must be nonempty"}
     if len(code) > MAX_CODE_CHARS:
         return {"status": "invalid_input", "detail": f"Lean source exceeds {MAX_CODE_CHARS} characters"}
+    started_at, tic = datetime.now(timezone.utc), time.perf_counter()
+    result = _verify(code, client)
+    if call_log:
+        log_verifier_call(call_log, started_at, time.perf_counter() - tic, result)
+    return result
+
+
+def _verify(code: str, client: KiminaLeanClient | None) -> dict[str, Any]:
     try:
-        result = (client or KiminaLeanClient(timeout=tool_timeout_s())).verify(code)
+        response = (client or KiminaLeanClient(timeout=tool_timeout_s())).verify(code)
     except LeanServerTimeout as exc:
         # A timeout is an ordinary tool error: the agent sees it and the Task continues.
         return {"status": "tool_error", "error_type": "timeout", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
     except (LeanServerError, OSError) as exc:
         return {"status": "tool_error", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
-    return inspect_verification(code, result)
+    return inspect_verification(code, response)
 
 
 def main() -> None:
@@ -89,7 +119,7 @@ def main() -> None:
         Input must include imports and a complete candidate source. A successful
         compilation response is only feedback, never an official benchmark grade.
         """
-        return verify_lean_code(code)
+        return verify_lean_code(code, call_log=verifier_call_log())
 
     server.run(transport="stdio")
 

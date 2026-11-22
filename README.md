@@ -67,7 +67,7 @@ This repository is **not** a fork: the main repository does not yet exist. See `
 
 ## Status
 
-Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. A local recording proxy writes one Phase-1-format `detailed-results` row per model request (Task, request kind, timestamps, engine-reported tokens). A separate Grader pass (`python -m aria_ta4_phase2.runners.grade_putnambench <run_dir> --verifier-url …`) decides Solved for each Task on its own Verifier instance; see [docs/grader.md](docs/grader.md). GPU serving deployment and the aggregated metrics files are not yet implemented.
+Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. A local recording proxy writes one Phase-1-format `detailed-results` row per model request (Task, request kind, timestamps, engine-reported tokens). A separate Grader pass (`python -m aria_ta4_phase2.runners.grade_putnambench <run_dir> --verifier-url …`) decides Solved for each Task on its own Verifier instance; see [docs/grader.md](docs/grader.md). The Grader pass then writes the four Phase 1 files (`metadata_`, `metrics_`, `detailed-results_`, `output-data_`) with the aggregated agentic metrics; see [docs/metrics.md](docs/metrics.md). GPU serving deployment, cost and energy are not yet implemented.
 
 ## Lean 4 proof verification (PutnamBench)
 
@@ -75,4 +75,4 @@ The PutnamBench runner uses a separate CPU-based Kimina Lean verification servic
 
 ## Running PutnamBench with DeepSeek Harness
 
-The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Grade the finished Run with the [Grader](docs/grader.md). The aggregated throughput metrics are **not yet implemented**.
+The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Grade the finished Run with the [Grader](docs/grader.md), which also writes the [Phase 1 metrics files](docs/metrics.md). Cost and energy metrics are **not yet implemented**.

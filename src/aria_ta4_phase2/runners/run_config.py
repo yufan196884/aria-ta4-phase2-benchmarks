@@ -37,6 +37,11 @@ class RunConfig:
     accelerator: str = _field("Hardware label, e.g. H100")
     accelerator_count: int = _field("Number of accelerators serving the model")
     concurrency: int = _field("Requested concurrency", 1)
+    # Recorded in the Phase 1 metadata/metrics files only (labels; nothing is launched or checked).
+    engine_version: Optional[str] = _field("Serving-engine version, e.g. 0.22.0; null = not recorded", None)
+    precision: Optional[str] = _field("Model weight precision, e.g. fp8 or bf16; null = not recorded", None)
+    cpu_type: Optional[str] = _field("CPU model of the serving host; null = not recorded", None)
+    num_cpus: Optional[int] = _field("CPU count of the serving host; null = not recorded", None)
     context_window: int = _field("Context window in tokens (matches --max-model-len)", 1_048_576)
     max_output_tokens_per_request: int = _field("Max output tokens per model request", 8192)
     results_root: str = _field("Root directory for Run directories", "results")
@@ -82,6 +87,8 @@ class RunConfig:
             raise ValueError("compaction_headroom_tokens must be non-negative")
         if self.compaction_threshold_tokens() <= 0:
             raise ValueError("context_window is too small for the output reservation and compaction headroom")
+        if self.num_cpus is not None and self.num_cpus < 1:
+            raise ValueError("num_cpus must be positive (or null)")
         for name in ("model", "llm_base_url", "verifier_url", "engine", "accelerator"):
             if not getattr(self, name).strip():
                 raise ValueError(f"{name} must be nonempty")

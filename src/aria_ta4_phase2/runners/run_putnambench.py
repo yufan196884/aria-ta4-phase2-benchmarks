@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 from aria_ta4_phase2.agents import deepseek_harness_agent as harness_agent
+from aria_ta4_phase2.metrics.phase1_files import VERIFIER_CALL_LOG
 from aria_ta4_phase2.runners import task_budget
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
@@ -124,13 +125,16 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
         "problem_ids": [p.problem_id for p in problems],
         "graded": False,
         "detailed_results_file": detailed_results_name(config, started_at),
+        "verifier_call_log": VERIFIER_CALL_LOG,
     }
 
 
-def harness_environment(config: RunConfig, llm_base_url: str | None = None) -> dict[str, str]:
+def harness_environment(config: RunConfig, llm_base_url: str | None = None,
+                        verifier_call_log: Path | None = None) -> dict[str, str]:
     """Environment variables the harness patch reads for endpoints and agent settings.
 
     ``llm_base_url`` is the recording proxy's address; it defaults to the endpoint itself.
+    ``verifier_call_log`` is where the Lean tool logs each Verifier call (off when None).
     """
     return {
         "LLM_BASE_URL": llm_base_url or config.llm_base_url,
@@ -143,6 +147,7 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None) -> d
         "ARIA_COMPACTION_HEADROOM_TOKENS": str(config.compaction_headroom_tokens),
         "ARIA_COMPACTION_RETAIN_RATIO": repr(config.compaction_retain_ratio),
         "ARIA_PYTHON_BIN": os.environ.get("ARIA_PYTHON_BIN", sys.executable),
+        "ARIA_VERIFIER_CALL_LOG": str(Path(verifier_call_log).resolve()) if verifier_call_log else "",
     }
 
 
@@ -180,7 +185,7 @@ def run(config: RunConfig) -> Path:
     start = time.perf_counter()
     detailed_results = run_dir / detailed_results_name(config, started_at)
     with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
-        os.environ.update(harness_environment(config, proxy.base_url))
+        os.environ.update(harness_environment(config, proxy.base_url, run_dir / VERIFIER_CALL_LOG))
         status_counts = _run_tasks(config, problems, run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start
@@ -188,7 +193,8 @@ def run(config: RunConfig) -> Path:
         "tasks": len(problems),
         "status_counts": status_counts,
         "wall_time_s": elapsed,
-        "note": "Not graded; task success is decided by a separate Grader pass.",
+        "note": "Not graded; task success is decided by a separate Grader pass, which also writes the "
+                "Phase 1 metadata_/metrics_/output-data_ files.",
     }, indent=2) + "\n", encoding="utf-8")
     return run_dir
 

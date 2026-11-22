@@ -6,7 +6,7 @@ This integration retains the three-part EIDF architecture:
 2. **CPU Lean service**: Kimina 4.33.1 `/verify` endpoint.
 3. **CPU benchmark Job**: Python runner launches a reusable DeepSeek Harness SDK runtime. Its single Lean MCP tool runs as a local stdio subprocess, forwarding code to Kimina over HTTP.
 
-**Current scope:** the runner loads the official PutnamBench Lean 4 Problems from the pinned submodule and runs one Task per Problem. It does **not** grade final submissions (the separate [Grader](grader.md) does that after the Run) or aggregate metrics. It records each Task's status, start and end timestamps, final response, finish reason and wall time, and one `detailed-results` row per model request (see [Recording proxy](#recording-proxy)). Successful Lean compilation in a `verify_lean` call is **not** a solve.
+**Current scope:** the runner loads the official PutnamBench Lean 4 Problems from the pinned submodule and runs one Task per Problem. It does **not** grade final submissions or aggregate metrics: the separate [Grader](grader.md) does both after the Run (see [docs/metrics.md](metrics.md)). It records each Task's status, start and end timestamps, final response, finish reason and wall time, and one `detailed-results` row per model request (see [Recording proxy](#recording-proxy)). Successful Lean compilation in a `verify_lean` call is **not** a solve.
 
 ## Install
 
@@ -25,7 +25,7 @@ The Python SDK is optional; ordinary users of this repository do not need it.
 
 A Run is described by one YAML run config, e.g. [`configs/runs/putnambench_lean4.yaml`](../configs/runs/putnambench_lean4.yaml): Language, `n`, served model ID, model endpoint (`llm_base_url`), Verifier endpoint (`verifier_url`), serving-engine name, hardware label and count, requested concurrency, context window and results root. Any field can be overridden with the matching CLI flag (`--n`, `--llm-base-url`, `--accelerator-count`, …). Unknown fields are rejected.
 
-The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the recording proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`). Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
+The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the recording proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`, and `ARIA_VERIFIER_CALL_LOG`, the Run's `verifier-calls.jsonl`). Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
 
 Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language values but fail immediately with a "not implemented" error. Only requested concurrency 1 is implemented.
 
@@ -113,7 +113,9 @@ Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<e
 - `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
 - `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until the [Grader](grader.md) adds `solved`, `eval_passed`, `eval_score` and `eval_details`)
 - `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`: one row per model request (see [Recording proxy](#recording-proxy)); its name is also in `metadata.json` as `detailed_results_file`
+- `verifier-calls.jsonl`: one line per `verify_lean` call that reached the Verifier (start time, latency, tool status), written by the Lean MCP tool; its name is in `metadata.json` as `verifier_call_log`
 - `run_summary.json`: Task count, count per status and Run wall time
+- after grading: the Phase 1 `metadata_`, `metrics_` and `output-data_` files (see [docs/metrics.md](metrics.md))
 - `workspace/`, `dsh-home/sessions/`: the harness workdir and durable agent session traces
 
 ## Plugin profile
@@ -132,7 +134,7 @@ Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<e
 
 The runner itself does not check the theorem statement: an agent can change it in its `verify_lean` calls, and even `no_reported_errors` from Kimina does **not** establish an official solve. Only the separate [Grader](grader.md) decides Solved, against the original statement on its own Verifier instance.
 
-Per-request TTFT, TPOT and tokens are recorded in `detailed-results`, but the Run-level metrics file (aggregated TTFT/TPOT, tokens/s, cost, energy), GPU utilization and Lean-call latency aggregation are **not** currently produced.
+The Grader pass writes the Run-level Phase 1 metrics files (TTFT, TPOT, tokens/s, latency, tokens and tool calls per Task, task success, Verifier-call latency; see [docs/metrics.md](metrics.md)). Cost, energy and GPU utilization are **not** currently produced.
 
 ## Source references
 

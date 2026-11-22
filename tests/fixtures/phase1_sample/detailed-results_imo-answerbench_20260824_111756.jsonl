@@ -1,0 +1,1 @@
+{"example_index": 0, "request_index": 0, "input_tokens": 543, "output_tokens": 2329, "cached_tokens": 0, "prefill_time_s": 0.12467527389526367, "decode_time_s": 29.598678827285767, "tpot_s": 0.012708750033184099, "output_throughput_tok_s": 78.68594451766522, "has_tool_calls": true, "num_tool_calls": 1, "finish_reason": "tool_calls"}
