@@ -2,6 +2,12 @@
 # IMPORTANT: Cordis row replacements are complete, not recursive merges.
 # Run in an isolated CPU container with no unnecessary credentials or mounts.
 # Custom vLLM/SGLang route with OpenAI-compatible Chat Completions.
+# Every ARIA_* / LLM_* / LEAN_* value below is set by the runner from the run
+# config (runners/run_putnambench.py: harness_environment); the fallbacks only
+# apply when the patch is used by hand.
+# Sampling (temperature, top_p, seed) is NOT set here: the Harness has no such
+# setting, so the runner's local sampling proxy adds it to each request.
+# No turn limit: dsh-agent-loop has no step/turn cap and none is added here.
 - id: session-log-deepseek
   disabled: true
 - id: llm-deepseek
@@ -14,6 +20,14 @@
   disabled: true
 - id: tool-fs
   disabled: true
+# Replaces the sdk-minimal compaction row (complete replacement, not a merge).
+- id: compaction-basic
+  name: '@deepseek-ai/dsh-compaction-basic'
+  config:
+    auto: true
+    thresholdRatio: !!js Number(process.env.ARIA_COMPACTION_THRESHOLD_RATIO || 0.8)
+    headroomTokens: !!js Number(process.env.ARIA_COMPACTION_HEADROOM_TOKENS || 65536)
+    retainRatio: !!js Number(process.env.ARIA_COMPACTION_RETAIN_RATIO || 0.16)
 - insert:
     - id: llm-pi-ai
       name: '@deepseek-ai/dsh-llm-pi-ai'
@@ -26,7 +40,21 @@
             models:
               - id: !!js process.env.LLM_MODEL_ID || 'glm-local'
                 name: GLM served through vLLM or SGLang
-                contextWindow: !!js Number(process.env.LLM_CONTEXT_WINDOW || 131072)
+                contextWindow: !!js Number(process.env.LLM_CONTEXT_WINDOW || 1048576)
+                # Declares GLM as a reasoning model; the runner selects `high`
+                # when thinking is on and `off` (enable_thinking=false) when it is off.
+                reasoningEfforts:
+                  'off':
+                  high: high
+            compat:
+              # GLM chat template: enable_thinking switches thinking mode;
+              # clear_thinking=false keeps earlier reasoning in multi-turn history.
+              thinkingFormat: chat-template
+              chatTemplateKwargs:
+                enable_thinking: { $var: thinking.enabled }
+                clear_thinking: !!js process.env.ARIA_PRESERVE_THINKING === 'false'
+              # Replay earlier reasoning on assistant messages (as reasoning_content).
+              requiresReasoningContentOnAssistantMessages: true
     - id: mcp-lean
       name: '@deepseek-ai/dsh-mcp-client'
       config:
@@ -36,5 +64,8 @@
         args: ['-m', 'aria_ta4_phase2.tools.lean_mcp_server']
         env:
           LEAN_SERVER_URL: !!js process.env.LEAN_SERVER_URL || 'http://lean-server:8000'
-        toolCallTimeoutMs: 180000
+          LEAN_TOOL_TIMEOUT_S: !!js process.env.LEAN_TOOL_TIMEOUT_S || '60'
+        # Backstop only: the tool's own timeout (LEAN_TOOL_TIMEOUT_S) fires first
+        # and returns a tool error; this leaves 30 s for the MCP round trip.
+        toolCallTimeoutMs: !!js (Number(process.env.LEAN_TOOL_TIMEOUT_S || 60) + 30) * 1000
         failOnStartupError: true

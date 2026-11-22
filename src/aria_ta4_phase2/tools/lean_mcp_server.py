@@ -9,9 +9,10 @@ import os
 import re
 from typing import Any
 
-from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError
+from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError, LeanServerTimeout
 
 MAX_CODE_CHARS = int(os.getenv("LEAN_TOOL_MAX_CODE_CHARS", "100000"))
+DEFAULT_TIMEOUT_S = 60.0
 MAX_DIAGNOSTIC_CHARS = 16000
 UNTRUSTED_CONSTRUCTS = re.compile(r"\b(?:sorry|admit|sorryAx|axiom|unsafe)\b")
 
@@ -52,13 +53,24 @@ def inspect_verification(code: str, response: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def tool_timeout_s() -> float:
+    """The verify_lean timeout the runner passes in LEAN_TOOL_TIMEOUT_S (default 60 s)."""
+    value = float(os.getenv("LEAN_TOOL_TIMEOUT_S", str(DEFAULT_TIMEOUT_S)))
+    if value <= 0:
+        raise ValueError("LEAN_TOOL_TIMEOUT_S must be positive")
+    return value
+
+
 def verify_lean_code(code: str, client: KiminaLeanClient | None = None) -> dict[str, Any]:
     if not isinstance(code, str) or not code.strip():
         return {"status": "invalid_input", "detail": "Lean source must be nonempty"}
     if len(code) > MAX_CODE_CHARS:
         return {"status": "invalid_input", "detail": f"Lean source exceeds {MAX_CODE_CHARS} characters"}
     try:
-        result = (client or KiminaLeanClient(timeout=180)).verify(code)
+        result = (client or KiminaLeanClient(timeout=tool_timeout_s())).verify(code)
+    except LeanServerTimeout as exc:
+        # A timeout is an ordinary tool error: the agent sees it and the Task continues.
+        return {"status": "tool_error", "error_type": "timeout", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
     except (LeanServerError, OSError) as exc:
         return {"status": "tool_error", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
     return inspect_verification(code, result)

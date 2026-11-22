@@ -26,10 +26,18 @@ from aria_ta4_phase2.agents import deepseek_harness_agent as harness_agent
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
 )
+from aria_ta4_phase2.serving.sampling_proxy import Sampling, SamplingProxy
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
 
 HARNESS_PROVIDER = "eidf-glm"  # provider name defined in the harness patch
+# Reasoning efforts the harness patch declares for GLM ("off" -> enable_thinking=false).
+THINKING_ON_EFFORT = "high"
+THINKING_OFF_EFFORT = "off"
+
+
+def reasoning_effort(config: RunConfig) -> str:
+    return THINKING_ON_EFFORT if config.thinking else THINKING_OFF_EFFORT
 
 
 def harness_available() -> bool:
@@ -51,11 +59,46 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def agent_settings(config: RunConfig) -> dict[str, Any]:
+    """Agent-side settings derived from the run config, recorded in the Run metadata."""
+    return {
+        "verify_lean": {
+            "timeout_s": config.verify_lean_timeout_s,
+            "on_timeout": "tool_error returned to the agent; the Task continues",
+        },
+        "sampling": {
+            "temperature": config.temperature,
+            "top_p": config.top_p,
+            "seed": f"{config.seed_base} + task_index",
+            "applied_by": "runner sampling proxy (every chat-completions request)",
+        },
+        "context_window": config.context_window,
+        "max_output_tokens_per_request": config.max_output_tokens_per_request,
+        "compaction": {
+            "enabled": True,
+            "plugin": "@deepseek-ai/dsh-compaction-basic",
+            "auto": True,
+            "threshold_ratio": config.compaction_threshold_ratio,
+            "headroom_tokens": config.compaction_headroom_tokens,
+            "retain_ratio": config.compaction_retain_ratio,
+            "threshold_tokens": config.compaction_threshold_tokens(),
+        },
+        "turn_limit": None,
+        "thinking": {
+            "enabled": config.thinking,
+            "reasoning_effort": reasoning_effort(config),
+            "preserve_reasoning_in_history": config.preserve_thinking,
+            "reasoning_tokens_counted_as_output": True,
+        },
+    }
+
+
 def build_metadata(config: RunConfig, problems: list[Problem], started_at: datetime) -> dict[str, Any]:
     return {
         "run_type": "putnambench",
         "started_at": started_at.isoformat(),
         "config": config.to_dict(),
+        "agent_settings": agent_settings(config),
         "putnambench_commit": putnambench_commit(Path(config.putnambench_root)),
         "prompt_version": PROMPT_VERSION,
         "prompt_sha256": prompt_sha256(),
@@ -66,13 +109,21 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
     }
 
 
-def harness_environment(config: RunConfig) -> dict[str, str]:
-    """Environment variables the harness patch reads for endpoints and limits."""
+def harness_environment(config: RunConfig, llm_base_url: str | None = None) -> dict[str, str]:
+    """Environment variables the harness patch reads for endpoints and agent settings.
+
+    ``llm_base_url`` is the sampling proxy's address; it defaults to the endpoint itself.
+    """
     return {
-        "LLM_BASE_URL": config.llm_base_url,
+        "LLM_BASE_URL": llm_base_url or config.llm_base_url,
         "LLM_MODEL_ID": config.model,
         "LLM_CONTEXT_WINDOW": str(config.context_window),
         "LEAN_SERVER_URL": config.verifier_url,
+        "LEAN_TOOL_TIMEOUT_S": f"{config.verify_lean_timeout_s:g}",
+        "ARIA_PRESERVE_THINKING": "true" if config.preserve_thinking else "false",
+        "ARIA_COMPACTION_THRESHOLD_RATIO": repr(config.compaction_threshold_ratio),
+        "ARIA_COMPACTION_HEADROOM_TOKENS": str(config.compaction_headroom_tokens),
+        "ARIA_COMPACTION_RETAIN_RATIO": repr(config.compaction_retain_ratio),
         "ARIA_PYTHON_BIN": os.environ.get("ARIA_PYTHON_BIN", sys.executable),
     }
 
@@ -108,13 +159,27 @@ def run(config: RunConfig) -> Path:
     workspace = run_dir / "workspace"
     workspace.mkdir()
 
-    os.environ.update(harness_environment(config))
-
     start = time.perf_counter()
+    with SamplingProxy(config.llm_base_url) as proxy:
+        os.environ.update(harness_environment(config, proxy.base_url))
+        _run_tasks(config, problems, run_dir, workspace, proxy)
+
+    elapsed = time.perf_counter() - start
+    (run_dir / "run_summary.json").write_text(json.dumps({
+        "tasks": len(problems),
+        "wall_time_s": elapsed,
+        "note": "Not graded; task success is decided by a separate Grader pass.",
+    }, indent=2) + "\n", encoding="utf-8")
+    return run_dir
+
+
+def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, workspace: Path,
+               proxy: SamplingProxy) -> None:
     with harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
         workspace=workspace, dsh_home=run_dir / "dsh-home",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
+        reasoning_effort=reasoning_effort(config),
     ) as agent, (run_dir / "tasks.jsonl").open("w", encoding="utf-8") as out:
         for index, problem in enumerate(problems):
             message = build_task_message(problem.read_source())
@@ -124,7 +189,9 @@ def run(config: RunConfig) -> Path:
                 "language": problem.language,
                 "problem_file_sha256": sha256_file(problem.path),
                 "task_message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
+                "seed": config.task_seed(index),
             }
+            proxy.begin_task(Sampling(config.temperature, config.top_p, config.task_seed(index)))
             tic = time.perf_counter()
             try:
                 result = agent.solve(problem.problem_id, message)
@@ -133,18 +200,11 @@ def run(config: RunConfig) -> Path:
             except Exception as exc:  # infrastructure failure: Task is `error`
                 record.update(status="error", error_type=type(exc).__name__, error=str(exc)[:2000])
             record["wall_time_s"] = time.perf_counter() - tic
+            record["usage"] = asdict(proxy.end_task())
             record["solved"] = None  # decided later by the Grader
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
             print(f"[{index + 1}/{len(problems)}] {problem.problem_id}: {record['status']}", flush=True)
-
-    elapsed = time.perf_counter() - start
-    (run_dir / "run_summary.json").write_text(json.dumps({
-        "tasks": len(problems),
-        "wall_time_s": elapsed,
-        "note": "Not graded; task success is decided by a separate Grader pass.",
-    }, indent=2) + "\n", encoding="utf-8")
-    return run_dir
 
 
 def main(argv: list[str] | None = None) -> None:

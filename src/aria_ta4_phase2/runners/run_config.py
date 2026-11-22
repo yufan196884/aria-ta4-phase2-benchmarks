@@ -10,7 +10,7 @@ from dataclasses import MISSING, asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
 
 import yaml
 
@@ -42,6 +42,16 @@ class RunConfig:
     results_root: str = _field("Root directory for Run directories", "results")
     putnambench_root: str = _field("PutnamBench checkout", "third_party/PutnamBench")
     harness_patch: str = _field("DeepSeek Harness profile patch", "configs/deepseek_harness/eidf.patch.yml")
+    # Agent settings. Sampling defaults follow Phase 1; set per model in its run config.
+    verify_lean_timeout_s: float = _field("Timeout of one verify_lean call; a timeout is a tool error", 60.0)
+    temperature: float = _field("Sampling temperature", 1.0)
+    top_p: Optional[float] = _field("Sampling top_p; unset (null) leaves the engine default", None)
+    seed_base: int = _field("Per-Task seed is seed_base + task index", 42)
+    thinking: bool = _field("Model thinking mode (GLM enable_thinking)", True)
+    preserve_thinking: bool = _field("Keep earlier reasoning in multi-turn history (GLM clear_thinking=false)", True)
+    compaction_threshold_ratio: float = _field("Compact when context exceeds this fraction of the window", 0.8)
+    compaction_headroom_tokens: int = _field("Extra headroom below the window before compaction", 65536)
+    compaction_retain_ratio: float = _field("Recent context kept after compaction, as a window fraction", 0.16)
 
     def validate(self) -> None:
         check_language(self.language)
@@ -49,6 +59,21 @@ class RunConfig:
                      "max_output_tokens_per_request"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be positive")
+        if self.verify_lean_timeout_s <= 0:
+            raise ValueError("verify_lean_timeout_s must be positive")
+        if self.temperature < 0:
+            raise ValueError("temperature must be non-negative")
+        if self.top_p is not None and not 0 < self.top_p <= 1:
+            raise ValueError("top_p must be in (0, 1]")
+        if self.seed_base < 0:
+            raise ValueError("seed_base must be non-negative")
+        for name in ("compaction_threshold_ratio", "compaction_retain_ratio"):
+            if not 0 < getattr(self, name) < 1:
+                raise ValueError(f"{name} must be in (0, 1)")
+        if self.compaction_headroom_tokens < 0:
+            raise ValueError("compaction_headroom_tokens must be non-negative")
+        if self.compaction_threshold_tokens() <= 0:
+            raise ValueError("context_window is too small for the output reservation and compaction headroom")
         for name in ("model", "llm_base_url", "verifier_url", "engine", "accelerator"):
             if not getattr(self, name).strip():
                 raise ValueError(f"{name} must be nonempty")
@@ -56,11 +81,41 @@ class RunConfig:
             if not re.match(r"^https?://", getattr(self, name)):
                 raise ValueError(f"{name} must be an http(s) URL")
 
+    def task_seed(self, task_index: int) -> int:
+        return self.seed_base + task_index
+
+    def compaction_threshold_tokens(self) -> int:
+        """Context size that triggers compaction, as dsh-compaction-basic computes it."""
+        ratio_limit = int(self.context_window * self.compaction_threshold_ratio)
+        headroom_limit = (self.context_window - self.max_output_tokens_per_request
+                          - self.compaction_headroom_tokens)
+        return min(ratio_limit, headroom_limit)
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
-def _coerce(name: str, kind: type, value: Any) -> Any:
+_TRUE = {"true", "yes", "on", "1"}
+_FALSE = {"false", "no", "off", "0"}
+_NULL = {"null", "none", ""}
+
+
+def _coerce(name: str, kind: type, optional: bool, value: Any) -> Any:
+    if optional and (value is None or (isinstance(value, str) and value.strip().lower() in _NULL)):
+        return None
+    if kind is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str) and value.strip().lower() in _TRUE | _FALSE:
+            return value.strip().lower() in _TRUE
+        raise ValueError(f"{name} must be true or false, got {value!r}")
+    if kind is float:
+        if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+            raise ValueError(f"{name} must be a number, got {value!r}")
+        try:
+            return float(value)
+        except ValueError:
+            raise ValueError(f"{name} must be a number, got {value!r}") from None
     if kind is int:
         if isinstance(value, bool) or not isinstance(value, (int, str)):
             raise ValueError(f"{name} must be an integer, got {value!r}")
@@ -73,7 +128,19 @@ def _coerce(name: str, kind: type, value: Any) -> Any:
     return str(value)
 
 
-_FIELD_TYPES = {f.name: (int if f.type in (int, "int") else str) for f in fields(RunConfig)}
+_TYPE_NAMES = {"int": int, "float": float, "bool": bool, "str": str}
+
+
+def _field_type(annotation: Any) -> tuple[type, bool]:
+    """(base type, optional) from a RunConfig annotation such as 'Optional[float]'."""
+    text = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", str(annotation))
+    match = re.fullmatch(r"Optional\[(\w+)\]", text)
+    if match:
+        return _TYPE_NAMES[match.group(1)], True
+    return _TYPE_NAMES[text], False
+
+
+_FIELD_TYPES = {f.name: _field_type(f.type) for f in fields(RunConfig)}
 
 
 def resolve_config(file_values: Mapping[str, Any], overrides: Mapping[str, Any]) -> RunConfig:
@@ -83,7 +150,7 @@ def resolve_config(file_values: Mapping[str, Any], overrides: Mapping[str, Any])
         raise ValueError(f"Unknown run config field(s): {', '.join(unknown)}")
     merged = dict(file_values)
     merged.update({k: v for k, v in overrides.items() if v is not None})
-    values = {name: _coerce(name, _FIELD_TYPES[name], v) for name, v in merged.items()}
+    values = {name: _coerce(name, *_FIELD_TYPES[name], v) for name, v in merged.items()}
     missing = [f.name for f in fields(RunConfig)
                if f.name not in values and f.default is MISSING]
     if missing:
@@ -106,9 +173,12 @@ def load_yaml(path: Path) -> dict[str, Any]:
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:
     """One ``--<field>`` flag per RunConfig field, defaulting to 'not given'."""
     for f in fields(RunConfig):
+        kind, optional = _FIELD_TYPES[f.name]
+        # Booleans and optionals are parsed as strings ("false", "null") in resolve_config.
+        arg_type = str if kind is bool or optional else kind
         parser.add_argument(
             "--" + f.name.replace("_", "-"), dest=f.name, default=None,
-            type=_FIELD_TYPES[f.name], help=f.metadata["help"],
+            type=arg_type, help=f.metadata["help"],
         )
 
 

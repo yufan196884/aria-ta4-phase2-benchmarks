@@ -25,9 +25,31 @@ The Python SDK is optional; ordinary users of this repository do not need it.
 
 A Run is described by one YAML run config, e.g. [`configs/runs/putnambench_lean4.yaml`](../configs/runs/putnambench_lean4.yaml): Language, `n`, served model ID, model endpoint (`llm_base_url`), Verifier endpoint (`verifier_url`), serving-engine name, hardware label and count, requested concurrency, context window and results root. Any field can be overridden with the matching CLI flag (`--n`, `--llm-base-url`, `--accelerator-count`, …). Unknown fields are rejected.
 
-The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints to the harness patch through `LLM_BASE_URL`, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW` and `LEAN_SERVER_URL`. Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
+The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the sampling proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`). Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
 
 Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language values but fail immediately with a "not implemented" error. Only requested concurrency 1 is implemented.
+
+### Agent settings
+
+Every agent-side setting is a run-config field with a documented default. All of them are saved in `metadata.json` under `config`. The derived values are saved under `agent_settings`: the per-Task seed rule, the compaction threshold in tokens, the turn limit (none) and the thinking settings.
+
+| Field | Default | Effect |
+|---|---|---|
+| `verify_lean_timeout_s` | `60` | Time limit for one `verify_lean` call, also sent to Kimina as its request `timeout`. On timeout the agent receives `{"status": "tool_error", "error_type": "timeout"}` and the Task continues. The Harness MCP timeout is set 30 s higher, as a backstop only. |
+| `temperature` | `1.0` | Sampling temperature (Phase 1 default). |
+| `top_p` | `null` | Unset by default, which leaves the serving engine's default. Set it per model if the model recommends one. |
+| `seed_base` | `42` | The seed for the Task at index `i` is `seed_base + i`. It is recorded in each `tasks.jsonl` record. |
+| `context_window` | `1048576` | Passed to the Harness model definition (`contextWindow`). It sets the per-request limit and the compaction threshold. |
+| `max_output_tokens_per_request` | `8192` | Output cap per model request; reasoning tokens count toward it. |
+| `thinking` | `true` | GLM thinking mode: Harness reasoning effort `high`, sent as `chat_template_kwargs.enable_thinking`. `false` selects `off`. |
+| `preserve_thinking` | `true` | Keeps earlier reasoning in multi-turn history: `clear_thinking: false`, with earlier reasoning replayed as `reasoning_content`. |
+| `compaction_threshold_ratio` | `0.8` | `dsh-compaction-basic` `thresholdRatio`. |
+| `compaction_headroom_tokens` | `65536` | `dsh-compaction-basic` `headroomTokens`. |
+| `compaction_retain_ratio` | `0.16` | `dsh-compaction-basic` `retainRatio`. |
+
+Compaction is always on (`auto: true`). It starts at `min(threshold_ratio × context_window, context_window − max_output_tokens_per_request − headroom_tokens)`, which is 838,860 tokens with the defaults. The Harness agent loop has no turn or step limit, and the patch does not add one.
+
+**Sampling proxy.** DeepSeek Harness has no setting for temperature, `top_p` or seed. The runner therefore starts a small local HTTP proxy (`src/aria_ta4_phase2/serving/sampling_proxy.py`) on `127.0.0.1` and points the Harness at it instead of at `llm_base_url`. The proxy writes the Run's `temperature`, `top_p` (removed when unset) and the current Task's seed into every `/chat/completions` request, compaction requests included, and forwards everything else unchanged. It also copies a replayed assistant message's `reasoning` field to `reasoning_content` (the field GLM chat templates read) when that field is empty. Per Task, it adds up the engine-reported `usage` into the record's `usage` field: `output_tokens` is `completion_tokens`, which on vLLM and SGLang includes reasoning tokens. The proxy holds one Task's state at a time, so it supports requested concurrency 1 only. It is the natural place for the planned recording proxy.
 
 Make sure the benchmark host can reach both services and the serving engine supports correct GLM tool calling. For the Lean pod, use the proven `LEAN_SERVER_MAX_REPL_MEM=64G` (virtual memory) and `LEAN_SERVER_MAX_REPLS=1` with an independent actual RAM limit for the initial test.
 
@@ -45,8 +67,8 @@ The Problem selection is the first `n` of the 672 Lean 4 Problems sorted by prob
 
 Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`. The runner refuses to overwrite an existing Run directory. Outputs:
 
-- `metadata.json`: fully resolved config, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
-- `tasks.jsonl`: one record per Task (problem ID, status `completed`/`error`, final response, finish reason, wall time; `solved` is null until grading)
+- `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
+- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`error`, final response, finish reason, wall time, engine-reported token usage; `solved` is null until grading)
 - `run_summary.json`: Task count and Run wall time
 - `workspace/`, `dsh-home/sessions/`: the harness workdir and durable agent session traces
 
@@ -55,9 +77,10 @@ Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<e
 `configs/deepseek_harness/eidf.patch.yml` is an overlay on the official `sdk-minimal` profile. It:
 
 - Disables the default DeepSeek adapter, DeepSeek session-log upload, default persistent shell, and filesystem tool.
-- Adds a custom `openai-completions` provider pointing at the model service.
+- Adds a custom `openai-completions` provider pointing at the model service (through the runner's sampling proxy), declares GLM as a reasoning model, and sets the GLM chat-template thinking kwargs.
+- Replaces the `sdk-minimal` compaction row with an explicit `dsh-compaction-basic` configuration taken from the run config.
 - Registers an MCP **stdio** client that launches `python -m aria_ta4_phase2.tools.lean_mcp_server`. No additional Kubernetes MCP deployment is needed.
-- Enables one `verify_lean(code)` tool. Its result is feedback only, with conservative rejection flags for `sorry` and obviously prohibited constructs.
+- Enables one `verify_lean(code)` tool with the run config's timeout. Its result is feedback only, with conservative rejection flags for `sorry` and obviously prohibited constructs.
 
 **Security:** DeepSeek Harness explicitly describes itself as developer-preview software. Run it in a restricted CPU pod without unrelated credentials, with a dedicated writable workdir and appropriate network restrictions. Disabling user-facing shell tools is not equivalent to full OS isolation. Check plugin config against the installed SDK version because Cordis row replacements are not recursive merges. The MCP adapter's executable Python interpreter must have this ARIA package installed.
 
