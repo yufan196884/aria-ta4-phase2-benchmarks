@@ -44,13 +44,13 @@ The submodule commit should be `a635813f5edf297d928f9bd5ef8324a26bdde09c`; a lea
 - `third_party/PutnamBench/lean4/lakefile.lean`: pinned Mathlib dependency and project configuration
 - `third_party/PutnamBench/lean4/scripts/rewrite_solutions.py`: upstream script for constructing files with known solution values substituted
 
-These are raw upstream assets. The current Python JSONL pilot at `src/aria_ta4_phase2/runners/run_putnambench.py` **does not automatically read the submodule**. Implement an official dataset loader and grader before claiming PutnamBench results.
+These are raw upstream assets. The runner (`src/aria_ta4_phase2/runners/run_putnambench.py`) selects Problems from `lean4/src/`, and the [Grader](grader.md) (`src/aria_ta4_phase2/runners/grade_putnambench.py`) checks each Final submission against the same files.
 
 ## Benchmark-integrity precautions
 
 - Original Lean files can contain `sorry` placeholders, including auxiliary answer definitions. Do not pass such files directly to a grader and mistake successful compilation for proof completion.
 - Some theorem sources include the expected numerical answer in comments; establish a fixed policy for answer discovery versus proof-only evaluation and avoid unintended answer leakage.
-- Preserve a fixed benchmark statement, import context, and answer definition when inserting the model's proposed proof. Check for missing goals, sorries, unauthorized axioms, and changed theorem statements in the **trusted final grader**, independently of the interactive Lean MCP tool.
+- Preserve a fixed benchmark statement, import context, and answer definition when inserting the model's proposed proof. Check for missing goals, sorries, unauthorized axioms, and changed theorem statements in the **trusted final grader**, independently of the interactive Lean MCP tool. The [Grader](grader.md) does this.
 - Record the submodule SHA, Lean toolchain/Mathlib versions, dataset subset, and problem IDs in benchmark metadata. Align the Kimina Lean server version with these files; see [lean_server.md](lean_server.md).
 
 ## Updating the pinned snapshot deliberately

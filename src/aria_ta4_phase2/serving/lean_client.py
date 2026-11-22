@@ -21,9 +21,11 @@ class LeanServerTimeout(LeanServerError):
 
 
 class KiminaLeanClient:
-    def __init__(self, url: str | None = None, timeout: float = 180):
+    def __init__(self, url: str | None = None, timeout: float = 180, http_timeout: float | None = None):
+        """``timeout`` is Kimina's compile limit; the HTTP wait is ``http_timeout`` (default: the same)."""
         self.url = (url or os.environ.get("LEAN_SERVER_URL", "http://127.0.0.1:8000")).rstrip("/")
         self.timeout = timeout
+        self.http_timeout = http_timeout if http_timeout is not None else timeout
 
     def verify(self, code: str, custom_id: str = "candidate") -> dict[str, Any]:
         payload = {
@@ -39,13 +41,13 @@ class KiminaLeanClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as response:
+            with urllib.request.urlopen(req, timeout=self.http_timeout) as response:
                 parsed = json.load(response)
         except TimeoutError as exc:
-            raise LeanServerTimeout(f"Lean verifier timed out after {self.timeout:g} s") from exc
+            raise LeanServerTimeout(f"Lean verifier timed out after {self.http_timeout:g} s") from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):
-                raise LeanServerTimeout(f"Lean verifier timed out after {self.timeout:g} s") from exc
+                raise LeanServerTimeout(f"Lean verifier timed out after {self.http_timeout:g} s") from exc
             raise LeanServerError(f"Lean verifier request failed: {exc}") from exc
         except ValueError as exc:
             raise LeanServerError(f"Lean verifier request failed: {exc}") from exc
