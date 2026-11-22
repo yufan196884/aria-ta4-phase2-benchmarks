@@ -28,6 +28,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from aria_ta4_phase2.runners.task_budget import TASK_STATUSES
 
 AGENTCAP_COMMIT = "d687dbeb57407fb5f89e18717f4632364119beee"
+TEASBENCH_COMMIT = "6b98e2780a540322eef0873e2d89a9ebee1c4b2b"
 REQUEST_KINDS = ("agent", "compaction")
 
 METRIC_DEFINITIONS: dict[str, str] = {
@@ -62,11 +63,18 @@ METRIC_DEFINITIONS: dict[str, str] = {
            "Tasks that were not graded, errored or are missing count as not Solved.",
     "percentiles": "Linear interpolation between closest ranks (statistics.quantiles, method='inclusive').",
     "verifier_call_latency_s": "Wall time of each verify_lean call that reached the Verifier, as timed "
-                               "by the Lean MCP tool (Putnam-specific addition).",
+                               "by the Lean MCP tool (Putnam-specific addition). Each call is assigned to "
+                               "the Task of its concurrency slot that was running when it started.",
     "tool_wait_s": "Per Task: wall_time_s - sum of its model requests' request_latency_s, floored at 0 "
-                   "(Putnam-specific addition; concurrency 1 only).",
-    "peak_task_concurrency": "Largest number of Tasks running at once (observed_max_concurrency).",
-    "average_task_concurrency": "Sum of Task latencies / e2e_s.",
+                   "(Putnam-specific addition).",
+    "requested_concurrency": "The run config's concurrency: the most Tasks the runner lets run at once.",
+    "peak_task_concurrency": "Largest number of Tasks running at once, from Task started_at/ended_at "
+                             "(observed_max_concurrency). The reported operating point.",
+    "average_task_concurrency": "Sum of Task latencies / e2e_s, clamped to at least 1 (1 when e2e_s is 0 "
+                                "or no Task has a latency). Cost and energy are divided across Tasks by "
+                                f"this value. Port of TEASBench {TEASBENCH_COMMIT[:7]} "
+                                "postprocessing/agentic_cost_metrics/compute_agentic_cost.py::"
+                                "achieved_concurrency.",
 }
 
 
@@ -97,6 +105,17 @@ def p99(values: Sequence[float]) -> Optional[float]:
     if len(values) == 1:
         return float(values[0])
     return float(statistics.quantiles(values, n=100, method="inclusive")[98])
+
+
+def average_concurrency(latencies: Sequence[float], wall_time_s: float) -> float:
+    """Mean Tasks in flight: sum of Task latencies / Run wall time, clamped to at least 1.
+
+    Port of TEASBench ``postprocessing/agentic_cost_metrics/compute_agentic_cost.py::achieved_concurrency``
+    (with per-Task latencies): 1.0 when it cannot be derived (no wall time or no latencies).
+    """
+    if wall_time_s <= 0 or not latencies:
+        return 1.0
+    return max(1.0, sum(latencies) / wall_time_s)
 
 
 def peak_overlap(intervals: Iterable[tuple[datetime, datetime]]) -> int:
@@ -178,18 +197,25 @@ def _parse_time(value: Any) -> Optional[datetime]:
 
 def assign_verifier_calls(calls: Iterable[Mapping[str, Any]],
                           records: Iterable[Mapping[str, Any]]) -> dict[int, list[float]]:
-    """Latencies of the Verifier calls that started within each Task's [started_at, ended_at]."""
+    """Latencies of the Verifier calls that started within each Task's [started_at, ended_at].
+
+    Under concurrency several Tasks overlap, so a call and a Task that both carry a
+    concurrency ``slot`` only match when the slots agree (one Task per slot at a time).
+    """
     spans = []
     for record in records:
         start, end = _parse_time(record.get("started_at")), _parse_time(record.get("ended_at"))
         if start is not None and end is not None:
-            spans.append((start, end, int(record["task_index"])))
+            spans.append((start, end, int(record["task_index"]), record.get("slot")))
     out: dict[int, list[float]] = {}
     for call in calls:
         started, latency = _parse_time(call.get("started_at")), finite_nonnegative(call.get("latency_s"))
         if started is None or latency is None:
             continue
-        for start, end, index in spans:
+        call_slot = call.get("slot")
+        for start, end, index, slot in spans:
+            if call_slot is not None and slot is not None and call_slot != slot:
+                continue
             if start <= started <= end:
                 out.setdefault(index, []).append(latency)
                 break
@@ -334,6 +360,6 @@ def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wal
         "avg_tool_wait_s": mean(tool_waits),
         "requested_concurrency": requested_concurrency,
         "peak_task_concurrency": peak_overlap(intervals),
-        "average_task_concurrency": sum(latencies) / wall_time_s if wall_time_s > 0 else None,
+        "average_task_concurrency": average_concurrency(latencies, wall_time_s),
         "peak_simultaneous_model_requests": peak_overlap(request_intervals),
     }

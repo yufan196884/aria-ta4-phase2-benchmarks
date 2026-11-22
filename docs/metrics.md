@@ -42,7 +42,19 @@ These fields are only **added**. No Phase 1 field is renamed, repurposed or repl
 - `output-data` rows: `problem_id`, `status`, `solved`, `seed`, timestamps, cached tokens, the request-kind split, failed requests and, for answer-style Problems, `submitted_solution` and `reference_solution`.
 - `detailed-results` rows: `request_kind`, HTTP status, timestamps, request latency and the other proxy fields (see [deepseek_harness.md](deepseek_harness.md#recording-proxy)).
 
-Verifier-call latency comes from `verifier-calls.jsonl`. The Lean MCP tool appends one line per `verify_lean` call that reaches the Verifier, and each call is assigned to the Task that was running when it started. Runs from before this log existed get `verifier_calls: null`.
+Verifier-call latency comes from `verifier-calls.jsonl`. The Lean MCP tool appends one line per `verify_lean` call that reaches the Verifier, with its concurrency `slot`, and each call is assigned to the Task of that slot that was running when it started. Runs from before this log existed get `verifier_calls: null`.
+
+## Concurrency
+
+Three fields in `metrics_….putnambench`, all new (no Phase 1 field is replaced):
+
+| Field | Definition |
+|---|---|
+| `requested_concurrency` | The run config's `concurrency`: the most Tasks the runner lets run at once. |
+| `peak_task_concurrency` | The most Tasks running at once, from each Task's `started_at`/`ended_at`. A Task that starts as another ends does not overlap it. This is the reported operating point. It is also Phase 1's `system_environment.observed_max_concurrency` in `metadata_`. |
+| `average_task_concurrency` | Sum of Task latencies ÷ Run wall time (`e2e_s`), clamped to at least 1, and 1 when it cannot be derived. Cost and energy are divided across Tasks by this value. Ported from TEASBench (`6b98e27`, `postprocessing/agentic_cost_metrics/compute_agentic_cost.py::achieved_concurrency`). |
+
+`peak_simultaneous_model_requests` (also `observed_max_simultaneous_llm_requests` in `metadata_`) is the most Model requests in flight at once.
 
 ## Run-config labels
 

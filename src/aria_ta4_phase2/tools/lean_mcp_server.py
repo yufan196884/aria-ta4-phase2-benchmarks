@@ -69,9 +69,18 @@ def verifier_call_log() -> Optional[str]:
     return os.getenv("ARIA_VERIFIER_CALL_LOG") or None
 
 
+def task_slot() -> Optional[int]:
+    """The runner's concurrency slot this tool serves (ARIA_TASK_SLOT; None when unset)."""
+    value = os.getenv("ARIA_TASK_SLOT", "").strip()
+    return int(value) if value.isdigit() else None
+
+
 def log_verifier_call(path: str, started_at: datetime, latency_s: float, result: dict[str, Any]) -> None:
-    """Append one Verifier call (start, latency, tool status) to the Run's log; never fails the tool call."""
+    """Append one Verifier call (start, latency, tool status, slot) to the Run's log; never fails the tool call."""
     entry = {"started_at": started_at.isoformat(), "latency_s": latency_s, "status": result.get("status")}
+    slot = task_slot()
+    if slot is not None:
+        entry["slot"] = slot  # lets the metrics tell overlapping Tasks' calls apart
     if result.get("error_type"):
         entry["error_type"] = result["error_type"]
     try:

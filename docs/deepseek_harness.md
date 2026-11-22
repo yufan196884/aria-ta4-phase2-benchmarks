@@ -25,13 +25,21 @@ The Python SDK is optional; ordinary users of this repository do not need it.
 
 A Run is described by one YAML run config, e.g. [`configs/runs/putnambench_lean4.yaml`](../configs/runs/putnambench_lean4.yaml): Language, `n`, served model ID, model endpoint (`llm_base_url`), Verifier endpoint (`verifier_url`), serving-engine name, hardware label and count, requested concurrency, context window and results root. Any field can be overridden with the matching CLI flag (`--n`, `--llm-base-url`, `--accelerator-count`, …). Unknown fields are rejected.
 
-The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the recording proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`, and `ARIA_VERIFIER_CALL_LOG`, the Run's `verifier-calls.jsonl`). Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
+The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the recording proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`, `ARIA_VERIFIER_CALL_LOG`, the Run's `verifier-calls.jsonl`, and `ARIA_TASK_SLOT`, the runtime's concurrency slot). These are passed to each Harness runtime's own environment, not set process-wide. Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
 
-Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language values but fail immediately with a "not implemented" error. Only requested concurrency 1 is implemented.
+Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language values but fail immediately with a "not implemented" error.
+
+### Requested concurrency
+
+`concurrency` (default `1`) is the requested concurrency: the most Tasks the runner runs at once. It is part of the results path (`concurrency-<c>/`). The runner starts `min(concurrency, n)` slots. Each slot has its own Harness runtime (its own subprocess and MCP Lean tool, session store `dsh-home/slot-<k>/`) and its own recording-proxy route, and takes the next Problem, in problem-ID order, as soon as its previous Task ends. The agents share the serving engine and the Verifier.
+
+Each Task keeps its own Task budget and status under concurrency. Its clock starts when its own session starts, its tokens are counted only from its slot's requests, and stopping it at a cap closes only its slot's runtime, so the other Tasks carry on. `tasks.jsonl` records each Task's `slot` and is sorted by task index when the Run ends, since Tasks end out of order. Seeds stay `seed_base + task index` whatever the slot.
+
+The metrics report two achieved values next to the requested one (see [metrics.md](metrics.md#concurrency)): **peak task concurrency**, the most Tasks running at once (the operating point), and **average task concurrency**, the sum of Task latencies ÷ Run wall time, at least 1 (used for cost and energy).
 
 ### Task budget and Task status
 
-`wall_clock_cap_s` (default `3600`) is the per-Task wall-clock cap. The clock starts when the Task's agent session starts, not while the Task waits for a concurrency slot or for the Harness runtime to start. It includes model time, tool wait (Verifier calls) and compaction, and excludes grading. When the cap is hit, the runner stops the session at once: the SDK has no per-session cancel, so it closes the Harness runtime (its subprocess and MCP tool) and starts a fresh one for the next Task. The agent gets no extra "submit now" turn, so the Task is not Solved. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`.
+`wall_clock_cap_s` (default `3600`) is the per-Task wall-clock cap. The clock starts when the Task's agent session starts, not while the Task waits for a concurrency slot or for the Harness runtime to start. It includes model time, tool wait (Verifier calls) and compaction, and excludes grading. When the cap is hit, the runner stops the session at once: the SDK has no per-session cancel, so it closes the Task's slot's Harness runtime (its subprocess and MCP tool) and starts a fresh one for that slot's next Task. The agent gets no extra "submit now" turn, so the Task is not Solved. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`.
 
 `token_cap` (default `null`, no cap) is the per-Task cap on generated tokens: the engine-reported `completion_tokens` (reasoning included) summed over all the Task's successful model requests, compaction requests included. Prompt tokens are not counted, since compaction re-sends history. The [recording proxy](#recording-proxy) counts them. Engines report usage at the end of a request, so the cap is checked as each request ends: the proxy signals the runner before passing that end to the Harness, and the runner stops the session at once, as at the wall-clock cap, with no grace turn. A Task can therefore end above the cap by at most the request that reached it (≤ `max_output_tokens_per_request`). A Task whose tokens reach the cap is `token_cap_exhausted` even if the agent finished in that same request. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`.
 
@@ -72,7 +80,7 @@ Compaction is always on (`auto: true`). It starts at `min(threshold_ratio × con
 
 The Harness owns the model requests, so per-request telemetry is captured in transit by a thin OpenAI-compatible proxy on `127.0.0.1` (`src/aria_ta4_phase2/serving/recording_proxy.py`; the row logic is in `request_telemetry.py`). It behaves the same for vLLM and SGLang and on any Platform. Besides adding the sampling settings, it sets `stream_options.include_usage` on every streaming request so the engine reports usage (the Harness's `openai-completions` adapter already asks for it by default), and relays responses unmodified, line by line for streams, so streaming, tool calls and reasoning content reach the Harness exactly as sent.
 
-Each `/chat/completions` request made during a Task produces one row in `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`, appended and flushed when the request ends. A request belongs to the Task that was active when it started, even if that Task was stopped at the wall-clock cap meanwhile. Other requests (e.g. `/models`) are not recorded.
+Each `/chat/completions` request made during a Task produces one row in `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`, appended and flushed when the request ends. A request belongs to the Task that was active on its slot when it started, even if that Task was stopped at the wall-clock cap meanwhile. Other requests (e.g. `/models`) are not recorded.
 
 Phase 1 fields, with Phase 1 definitions:
 
@@ -92,7 +100,7 @@ The timing fields are `null` when no token was streamed (a non-streaming or fail
 
 New fields: `problem_id`, `request_kind` (`agent` or `compaction`), `http_status` (502 if the engine was unreachable, with `error`), `streamed`, `request_started_at`, `first_token_at`, `request_ended_at` (UTC, ISO 8601), `request_latency_s`, `reasoning_tokens` (null if not reported), `usage_reported`, `finish_reason`, and `client_disconnected` (the Harness dropped the connection, e.g. at the wall-clock cap; such a request is not added to the Task's `usage`). A request is `compaction` when its final user message is the `dsh-compaction-basic` summarisation directive ("You are now acting as a compaction engine…"); compaction requests count toward TTFT but are tagged.
 
-The proxy holds one active Task at a time, so it supports requested concurrency 1 only.
+Each concurrency slot calls the proxy on its own route, `http://127.0.0.1:<port>/slot/<k>/v1`, and the proxy holds one active Task per slot. So with several Tasks running at once, every request is still attributed to its own Task, gets that Task's seed and counts toward that Task's token cap only.
 
 ## Smoke run (N = 1)
 
@@ -111,12 +119,12 @@ The Problem selection is the first `n` of the 672 Lean 4 Problems sorted by prob
 Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`. The runner refuses to overwrite an existing Run directory. Outputs:
 
 - `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
-- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until the [Grader](grader.md) adds `solved`, `eval_passed`, `eval_score` and `eval_details`)
+- `tasks.jsonl`: one record per Task, in task-index order (problem ID, seed, concurrency `slot`, status `completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until the [Grader](grader.md) adds `solved`, `eval_passed`, `eval_score` and `eval_details`)
 - `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`: one row per model request (see [Recording proxy](#recording-proxy)); its name is also in `metadata.json` as `detailed_results_file`
 - `verifier-calls.jsonl`: one line per `verify_lean` call that reached the Verifier (start time, latency, tool status), written by the Lean MCP tool; its name is in `metadata.json` as `verifier_call_log`
-- `run_summary.json`: Task count, count per status and Run wall time
+- `run_summary.json`: Task count, requested concurrency, count per status and Run wall time
 - after grading: the Phase 1 `metadata_`, `metrics_` and `output-data_` files (see [docs/metrics.md](metrics.md))
-- `workspace/`, `dsh-home/sessions/`: the harness workdir and durable agent session traces
+- `workspace/`, `dsh-home/slot-<k>/sessions/`: the harness workdir (shared by the slots) and each slot's durable agent session traces
 
 ## Plugin profile
 

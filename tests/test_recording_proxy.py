@@ -114,6 +114,37 @@ class ProxyTests(unittest.TestCase):
 
     def test_base_url_keeps_path_prefix(self):
         self.assertTrue(self.proxy.base_url.endswith("/v1"))
+        self.assertTrue(self.proxy.base_url_for(3).endswith("/slot/3/v1"))
+
+    def test_concurrent_slots_record_their_own_task(self):
+        self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0, problem_id="a", slot=0)
+        self.proxy.begin_task(Sampling(1.0, None, 43), example_index=1, problem_id="b", slot=1)
+        results = []
+        def send(slot, model):
+            results.append(post(self.proxy.base_url_for(slot) + "/chat/completions",
+                                {"model": model, "stream": True, "messages": []}))
+        threads = [threading.Thread(target=send, args=(1, "delay")), threading.Thread(target=send, args=(0, "m")),
+                   threading.Thread(target=send, args=(1, "m"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        usage_b, usage_a = self.proxy.end_task(slot=1), self.proxy.end_task(slot=0)
+        self.assertEqual((usage_a.requests, usage_b.requests), (1, 2))
+        rows = self.rows()
+        self.assertEqual(sorted((r["example_index"], r["request_index"], r["problem_id"]) for r in rows),
+                         [(0, 0, "a"), (1, 0, "b"), (1, 1, "b")])
+        self.assertEqual(sorted(b["seed"] for b in self.engine.bodies), [42, 43, 43])
+
+    def test_token_cap_of_one_slot_leaves_the_other_running(self):
+        hits = []
+        self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0, slot=0, token_cap=7,
+                              on_token_cap=lambda: hits.append(0))
+        self.proxy.begin_task(Sampling(1.0, None, 43), example_index=1, slot=1, token_cap=100,
+                              on_token_cap=lambda: hits.append(1))
+        for slot in (0, 1):
+            post(self.proxy.base_url_for(slot) + "/chat/completions", {"model": "m", "stream": True, "messages": []})
+        self.assertEqual(hits, [0])
 
     def test_stream_passes_through_unmodified(self):
         self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0)

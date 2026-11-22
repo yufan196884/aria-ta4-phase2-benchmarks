@@ -5,6 +5,11 @@ Problem file verbatim (plus the versioned system prompt) to DeepSeek Harness as
 one Task (pass@1), and writes per-Task records. Grading is a separate pass and
 is NOT done here.
 
+Requested concurrency ``c`` runs up to ``c`` Tasks at once: ``c`` slots, each
+with its own Harness runtime and its own recording-proxy route, take the next
+Problem as soon as their previous Task ends. Each Task keeps its own wall-clock
+cap, token cap and status; stopping one Task closes only its slot's runtime.
+
     python -m aria_ta4_phase2.runners.run_putnambench --config configs/runs/putnambench_lean4.yaml \\
         --llm-base-url http://localhost:8000/v1 --verifier-url http://localhost:8001
 """
@@ -19,6 +24,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 
@@ -130,11 +136,12 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
 
 
 def harness_environment(config: RunConfig, llm_base_url: str | None = None,
-                        verifier_call_log: Path | None = None) -> dict[str, str]:
+                        verifier_call_log: Path | None = None, slot: int = 0) -> dict[str, str]:
     """Environment variables the harness patch reads for endpoints and agent settings.
 
-    ``llm_base_url`` is the recording proxy's address; it defaults to the endpoint itself.
+    ``llm_base_url`` is the recording proxy's address for this slot; it defaults to the endpoint itself.
     ``verifier_call_log`` is where the Lean tool logs each Verifier call (off when None).
+    ``slot`` is the concurrency slot the runtime serves, logged with each Verifier call.
     """
     return {
         "LLM_BASE_URL": llm_base_url or config.llm_base_url,
@@ -148,6 +155,7 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "ARIA_COMPACTION_RETAIN_RATIO": repr(config.compaction_retain_ratio),
         "ARIA_PYTHON_BIN": os.environ.get("ARIA_PYTHON_BIN", sys.executable),
         "ARIA_VERIFIER_CALL_LOG": str(Path(verifier_call_log).resolve()) if verifier_call_log else "",
+        "ARIA_TASK_SLOT": str(slot),
     }
 
 
@@ -163,8 +171,6 @@ def parse_config(argv: list[str] | None = None) -> RunConfig:
 
 
 def run(config: RunConfig) -> Path:
-    if config.concurrency != 1:
-        raise NotImplementedError("Only concurrency 1 is implemented so far")
     if not Path(config.harness_patch).is_file():
         raise FileNotFoundError(f"Harness patch not found: {config.harness_patch}")
     problems = select_problems(config.language, config.n, Path(config.putnambench_root))
@@ -185,12 +191,12 @@ def run(config: RunConfig) -> Path:
     start = time.perf_counter()
     detailed_results = run_dir / detailed_results_name(config, started_at)
     with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
-        os.environ.update(harness_environment(config, proxy.base_url, run_dir / VERIFIER_CALL_LOG))
         status_counts = _run_tasks(config, problems, run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start
     (run_dir / "run_summary.json").write_text(json.dumps({
         "tasks": len(problems),
+        "requested_concurrency": config.concurrency,
         "status_counts": status_counts,
         "wall_time_s": elapsed,
         "note": "Not graded; task success is decided by a separate Grader pass, which also writes the "
@@ -201,41 +207,101 @@ def run(config: RunConfig) -> Path:
 
 def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, workspace: Path,
                proxy: RecordingProxy) -> dict[str, int]:
-    """Run every Task in order, one record each; returns the count of each Task status."""
+    """Run every Task, up to ``config.concurrency`` at once, one record each; returns the count of each status.
+
+    Records are appended to ``tasks.jsonl`` as Tasks end, then sorted by task index.
+    """
     counts = {status: 0 for status in task_budget.TASK_STATUSES}
-    with harness_agent.DeepSeekHarnessAgent(
+    queue = iter(enumerate(problems))
+    lock = threading.Lock()
+    stop = threading.Event()  # set when a slot fails outside any Task, so the others take no new Task
+    failures: list[BaseException] = []
+    done = 0
+    tasks_path = run_dir / "tasks.jsonl"
+
+    def slot_worker(slot: int, out: Any) -> None:
+        nonlocal done
+        try:
+            with _slot_agent(config, run_dir, workspace, proxy, slot) as agent:
+                while not stop.is_set():
+                    with lock:
+                        item = next(queue, None)
+                    if item is None:
+                        return
+                    index, problem = item
+                    record = _run_one_task(config, agent, proxy, slot, index, problem)
+                    with lock:
+                        out.write(json.dumps(record, ensure_ascii=False) + "\n")
+                        out.flush()
+                        counts[record["status"]] += 1
+                        done += 1
+                        print(f"[{done}/{len(problems)}] {problem.problem_id}: {record['status']}", flush=True)
+        except BaseException as exc:  # re-raised in the main thread
+            stop.set()
+            with lock:
+                failures.append(exc)
+
+    slots = min(config.concurrency, len(problems))
+    with tasks_path.open("w", encoding="utf-8") as out:
+        threads = [threading.Thread(target=slot_worker, args=(slot, out), name=f"task-slot-{slot}", daemon=True)
+                   for slot in range(slots)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    _sort_task_records(tasks_path)
+    if failures:
+        raise failures[0]
+    return counts
+
+
+def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: RecordingProxy,
+                slot: int) -> harness_agent.DeepSeekHarnessAgent:
+    """The Harness runtime of one concurrency slot: its own proxy route, session store and slot label."""
+    return harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
-        workspace=workspace, dsh_home=run_dir / "dsh-home",
+        workspace=workspace, dsh_home=run_dir / "dsh-home" / f"slot-{slot}",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
         reasoning_effort=reasoning_effort(config),
-    ) as agent, (run_dir / "tasks.jsonl").open("w", encoding="utf-8") as out:
-        for index, problem in enumerate(problems):
-            message = build_task_message(problem.read_source())
-            record: dict[str, Any] = {
-                "task_index": index,
-                "problem_id": problem.problem_id,
-                "language": problem.language,
-                "problem_file_sha256": sha256_file(problem.path),
-                "task_message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
-                "seed": config.task_seed(index),
-            }
-            token_cap = task_budget.TokenCapSignal()
-            proxy.begin_task(
-                Sampling(config.temperature, config.top_p, config.task_seed(index)),
-                example_index=index, problem_id=problem.problem_id,
-                token_cap=config.token_cap, on_token_cap=token_cap.reach,
-            )
-            outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
-            record.update(outcome.record_fields())
-            if outcome.result is not None:
-                record.update(asdict(outcome.result))
-            record["usage"] = asdict(proxy.end_task())
-            record["solved"] = None  # decided later by the Grader
-            out.write(json.dumps(record, ensure_ascii=False) + "\n")
-            out.flush()
-            counts[outcome.status] += 1
-            print(f"[{index + 1}/{len(problems)}] {problem.problem_id}: {outcome.status}", flush=True)
-    return counts
+        env=harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG, slot=slot),
+    )
+
+
+def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: int, index: int,
+                  problem: Problem) -> dict[str, Any]:
+    """Run one Task on ``slot``'s runtime and return its ``tasks.jsonl`` record."""
+    message = build_task_message(problem.read_source())
+    record: dict[str, Any] = {
+        "task_index": index,
+        "problem_id": problem.problem_id,
+        "language": problem.language,
+        "problem_file_sha256": sha256_file(problem.path),
+        "task_message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
+        "seed": config.task_seed(index),
+        "slot": slot,
+    }
+    token_cap = task_budget.TokenCapSignal()
+    proxy.begin_task(
+        Sampling(config.temperature, config.top_p, config.task_seed(index)),
+        example_index=index, problem_id=problem.problem_id,
+        token_cap=config.token_cap, on_token_cap=token_cap.reach, slot=slot,
+    )
+    outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
+    record.update(outcome.record_fields())
+    if outcome.result is not None:
+        record.update(asdict(outcome.result))
+    record["usage"] = asdict(proxy.end_task(slot))
+    record["solved"] = None  # decided later by the Grader
+    return record
+
+
+def _sort_task_records(path: Path) -> None:
+    """Rewrite ``tasks.jsonl`` in task-index order (concurrent Tasks end out of order)."""
+    lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    lines.sort(key=lambda line: json.loads(line)["task_index"])
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _run_task(agent: Any, problem_id: str, message: str,

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 from aria_ta4_phase2.metrics import aggregator as agg
 from aria_ta4_phase2.metrics.phase1_files import write_phase1_files
@@ -34,7 +35,7 @@ def request(task, index, *, input_tokens=100, output_tokens=10, prefill=0.5, dec
     }
 
 
-def record(task, *, start, wall, status="completed", solved=False, reason=None):
+def record(task, *, start, wall, status="completed", solved=False, reason=None, slot=None):
     rec = {"task_index": task, "problem_id": f"putnam_1962_a{task + 1}", "status": status,
            "started_at": at(start), "ended_at": at(start + wall), "wall_time_s": wall, "seed": 42 + task,
            "eval_passed": bool(solved), "eval_score": 1.0 if solved else 0.0, "solved": solved,
@@ -45,6 +46,8 @@ def record(task, *, start, wall, status="completed", solved=False, reason=None):
         rec["finish_reason"] = "completed"
     if status == "error":
         rec.update(error_type="ConnectionError", error="engine down", eval_details={"reason": "no_submission"})
+    if slot is not None:
+        rec["slot"] = slot
     return rec
 
 
@@ -69,6 +72,45 @@ class StatisticsTests(unittest.TestCase):
         # Back-to-back intervals do not overlap; nested ones do.
         self.assertEqual(agg.peak_overlap([(T0, T0 + timedelta(1)), (T0 + timedelta(1), T0 + timedelta(2))]), 1)
         self.assertEqual(agg.peak_overlap([(T0, T0 + timedelta(3)), (T0 + timedelta(1), T0 + timedelta(2))]), 2)
+
+    def test_average_concurrency_is_task_seconds_over_wall_clamped_to_one(self):
+        self.assertAlmostEqual(agg.average_concurrency([10.0, 20.0, 30.0], 20.0), 3.0)
+        self.assertEqual(agg.average_concurrency([10.0, 20.0], 100.0), 1.0)  # gaps between Tasks: clamped
+        self.assertEqual(agg.average_concurrency([], 100.0), 1.0)
+        self.assertEqual(agg.average_concurrency([5.0], 0.0), 1.0)
+
+
+class ConcurrencyMetricsTests(unittest.TestCase):
+    """Three slots: Tasks 0-2 start together, Task 3 takes slot 0 when Task 0 ends."""
+
+    def setUp(self):
+        self.records = [
+            record(0, start=0, wall=10.0, slot=0),
+            record(1, start=0, wall=30.0, slot=1),
+            record(2, start=1, wall=20.0, slot=2),
+            record(3, start=10, wall=15.0, slot=0),
+        ]
+        self.extras = agg.compute_metrics(n=4, records=self.records, rows=[], wall_time_s=30.0, eval_judge="g",
+                                          hardware=HARDWARE, requested_concurrency=3)["putnambench"]
+
+    def test_peak_and_average_task_concurrency(self):
+        self.assertEqual(self.extras["requested_concurrency"], 3)
+        self.assertEqual(self.extras["peak_task_concurrency"], 3)  # Task 3 starts as Task 0 ends
+        self.assertAlmostEqual(self.extras["average_task_concurrency"], (10 + 30 + 20 + 15) / 30.0)
+
+    def test_new_fields_leave_phase1_sections_unchanged(self):
+        m = agg.compute_metrics(n=4, records=self.records, rows=[], wall_time_s=30.0, eval_judge="g",
+                                hardware=HARDWARE, requested_concurrency=3)
+        for section in ("performance", "agentic", "quality"):
+            self.assertFalse({"peak_task_concurrency", "average_task_concurrency"} & m[section].keys())
+        self.assertAlmostEqual(m["performance"]["avg_e2e_latency_s"], 75.0 / 4)
+
+    def test_overlapping_verifier_calls_go_to_their_slots_task(self):
+        # At t=12, Tasks 1, 2 and 3 are all running; the slot says whose call it is.
+        calls = [{"started_at": at(12), "latency_s": 1.0, "status": "ok", "slot": 2},
+                 {"started_at": at(12), "latency_s": 1.0, "status": "ok", "slot": 0},
+                 {"started_at": at(5), "latency_s": 1.0, "status": "ok", "slot": 1}]
+        self.assertEqual(agg.assign_verifier_calls(calls, self.records), {2: [1.0], 3: [1.0], 1: [1.0]})
 
 
 class FormulaTests(unittest.TestCase):
@@ -142,7 +184,7 @@ class FormulaTests(unittest.TestCase):
         self.assertEqual(extras["grader_reason_counts"], {"compile_error": 1, "no_submission": 1, "solved": 1})
         self.assertEqual(extras["peak_task_concurrency"], 1)
         self.assertEqual(extras["peak_simultaneous_model_requests"], 1)
-        self.assertAlmostEqual(extras["average_task_concurrency"], 42.0 / 100.0)
+        self.assertEqual(extras["average_task_concurrency"], 1.0)  # 42 s of Tasks in 100 s, clamped
         # Tool wait: task 0 = 30 - (1.2 + 2.4 + 3.6), task 1 = 10 - 5, task 2 = 2.
         self.assertAlmostEqual(extras["avg_tool_wait_s"], (22.8 + 5.0 + 2.0) / 3)
         self.assertIsNone(extras["verifier_calls"])  # no log kept
@@ -192,6 +234,18 @@ class VerifierCallLogTests(unittest.TestCase):
         self.assertEqual(entries[0]["status"], "no_reported_errors")
         self.assertGreaterEqual(entries[0]["latency_s"], 0)
         datetime.fromisoformat(entries[0]["started_at"])
+        self.assertNotIn("slot", entries[0])  # no ARIA_TASK_SLOT set
+
+    def test_calls_carry_the_runners_slot(self):
+        class Client:
+            def verify(self, code):
+                return {"results": [{"response": {"env": 1}}]}
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ARIA_TASK_SLOT": "2"}):
+            log = os.path.join(tmp, "calls.jsonl")
+            verify_lean_code("theorem t : True := trivial", Client(), call_log=log)
+            entry = json.loads(Path(log).read_text())
+        self.assertEqual(entry["slot"], 2)
 
 
 def _load_sample():

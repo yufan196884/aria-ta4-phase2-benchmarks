@@ -67,6 +67,8 @@
           LEAN_TOOL_TIMEOUT_S: !!js process.env.LEAN_TOOL_TIMEOUT_S || '60'
           # The Run's Verifier-call log (one JSON line per verify_lean call); '' = off.
           ARIA_VERIFIER_CALL_LOG: !!js process.env.ARIA_VERIFIER_CALL_LOG || ''
+          # The runner's concurrency slot, logged with each call to attribute it to a Task.
+          ARIA_TASK_SLOT: !!js process.env.ARIA_TASK_SLOT || ''
         # Backstop only: the tool's own timeout (LEAN_TOOL_TIMEOUT_S) fires first
         # and returns a tool error; this leaves 30 s for the MCP round trip.
         toolCallTimeoutMs: !!js (Number(process.env.LEAN_TOOL_TIMEOUT_S || 60) + 30) * 1000
