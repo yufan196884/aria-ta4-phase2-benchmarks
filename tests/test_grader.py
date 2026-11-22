@@ -13,6 +13,7 @@ import unittest
 
 from aria_ta4_phase2.grading import lean_grader as g
 from aria_ta4_phase2.runners import grade_putnambench
+from aria_ta4_phase2.runners.run_config import resolve_config
 from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError
 from aria_ta4_phase2.tasks.putnambench import list_problems
 
@@ -343,11 +344,16 @@ class GradeRunTests(unittest.TestCase):
             (src / f"{problem_id}.lean").write_text(source, encoding="utf-8")
         self.run_dir = root / "run"
         self.run_dir.mkdir()
+        config = resolve_config({
+            "language": "lean4", "n": 3, "model": "glm", "llm_base_url": "http://m:1/v1",
+            "verifier_url": "http://v:2", "engine": "vllm", "accelerator": "H100", "accelerator_count": 8,
+            "putnambench_root": str(root / "pb"),
+        }, {})
         (self.run_dir / "metadata.json").write_text(json.dumps({
-            "config": {"language": "lean4", "putnambench_root": str(root / "pb")},
-            "problem_ids": list(sources), "graded": False,
+            "config": config.to_dict(), "problem_ids": list(sources), "graded": False,
+            "detailed_results_file": "detailed-results_putnambench-lean4_20260101_000000.jsonl",
         }))
-        (self.run_dir / "run_summary.json").write_text("{}")
+        (self.run_dir / "run_summary.json").write_text(json.dumps({"wall_time_s": 4.0}))
         responses = {
             "putnam_1962_a1": lean_block(fill(SIMPLE_PROBLEM, "by norm_num")),
             "putnam_2008_b6": lean_block(fill(DEF_PROBLEM).replace("≤ k\n", "≤ k + 1\n")),
@@ -401,6 +407,15 @@ class GradeRunTests(unittest.TestCase):
         for text in (meta["grading"]["task_latency"], grading["task_latency"]):
             self.assertIn("excluded from task latency", text)
             self.assertIn("Phase 1", text)
+
+    def test_writes_phase1_files(self):
+        self.grade()
+        names = sorted(p.name for p in self.run_dir.glob("*_putnambench-lean4_20260101_000000.json*"))
+        self.assertEqual(names, [f"{kind}_putnambench-lean4_20260101_000000.{ext}" for kind, ext in (
+            ("detailed-results", "jsonl"), ("metadata", "json"), ("metrics", "json"), ("output-data", "jsonl"))])
+        metrics = json.loads((self.run_dir / "metrics_putnambench-lean4_20260101_000000.json").read_text())
+        self.assertAlmostEqual(metrics["quality"]["acc"], 2 / 3)
+        self.assertEqual(metrics["quality"]["eval_judge"], CONFIG.version)
 
     def test_idempotent(self):
         self.grade()

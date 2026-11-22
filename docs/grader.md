@@ -55,6 +55,8 @@ The `reason` values are `solved`, `no_submission`, `statement_mismatch`, `banned
 
 `grading.json` holds the Grader version, the config's path and SHA-256, the Lean environment, the Verifier URL, the compile timeout, the timestamps, Solved out of N, task success, counts per reason, `answer_review` and the task-latency note. `metadata.json` gets `graded` (true once there are no grader errors) and a `grading` block with the version, config hash and the same note.
 
+Every pass then (re)writes the Phase 1 `metadata_`, `metrics_` and `output-data_` files from the verdicts; see [metrics.md](metrics.md).
+
 ## Changing the Grader config
 
 [`configs/grader/putnambench_lean4.yaml`](../configs/grader/putnambench_lean4.yaml) decides what is Solved. Bump its `version` with every change. Results record both the version and the file's SHA-256.

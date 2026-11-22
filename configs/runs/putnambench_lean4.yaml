@@ -11,6 +11,11 @@ engine: vllm               # serving-engine label (vllm | sglang)
 accelerator: H100
 accelerator_count: 8
 concurrency: 1             # requested concurrency (only 1 implemented)
+# Labels recorded in the Phase 1 metadata/metrics files (null = not recorded).
+engine_version: null       # e.g. 0.22.0
+precision: null            # e.g. fp8, bf16
+cpu_type: null             # serving host CPU model
+num_cpus: null             # serving host CPU count
 context_window: 1048576    # matches vLLM --max-model-len
 max_output_tokens_per_request: 8192
 results_root: results
