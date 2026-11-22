@@ -27,7 +27,7 @@ from aria_ta4_phase2.runners import task_budget
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
 )
-from aria_ta4_phase2.serving.sampling_proxy import Sampling, SamplingProxy
+from aria_ta4_phase2.serving.recording_proxy import RecordingProxy, Sampling
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
 
@@ -78,7 +78,7 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
             "temperature": config.temperature,
             "top_p": config.top_p,
             "seed": f"{config.seed_base} + task_index",
-            "applied_by": "runner sampling proxy (every chat-completions request)",
+            "applied_by": "runner recording proxy (every chat-completions request)",
         },
         "context_window": config.context_window,
         "max_output_tokens_per_request": config.max_output_tokens_per_request,
@@ -101,6 +101,11 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
     }
 
 
+def detailed_results_name(config: RunConfig, started_at: datetime) -> str:
+    """Phase 1 file name: ``detailed-results_<dataset>_<YYYYMMDD_HHMMSS>.jsonl``, one row per model request."""
+    return f"detailed-results_putnambench-{config.language}_{started_at:%Y%m%d_%H%M%S}.jsonl"
+
+
 def build_metadata(config: RunConfig, problems: list[Problem], started_at: datetime) -> dict[str, Any]:
     return {
         "run_type": "putnambench",
@@ -114,13 +119,14 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
         "attempts_per_problem": 1,
         "problem_ids": [p.problem_id for p in problems],
         "graded": False,
+        "detailed_results_file": detailed_results_name(config, started_at),
     }
 
 
 def harness_environment(config: RunConfig, llm_base_url: str | None = None) -> dict[str, str]:
     """Environment variables the harness patch reads for endpoints and agent settings.
 
-    ``llm_base_url`` is the sampling proxy's address; it defaults to the endpoint itself.
+    ``llm_base_url`` is the recording proxy's address; it defaults to the endpoint itself.
     """
     return {
         "LLM_BASE_URL": llm_base_url or config.llm_base_url,
@@ -168,7 +174,8 @@ def run(config: RunConfig) -> Path:
     workspace.mkdir()
 
     start = time.perf_counter()
-    with SamplingProxy(config.llm_base_url) as proxy:
+    detailed_results = run_dir / detailed_results_name(config, started_at)
+    with RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
         os.environ.update(harness_environment(config, proxy.base_url))
         status_counts = _run_tasks(config, problems, run_dir, workspace, proxy)
 
@@ -183,7 +190,7 @@ def run(config: RunConfig) -> Path:
 
 
 def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, workspace: Path,
-               proxy: SamplingProxy) -> dict[str, int]:
+               proxy: RecordingProxy) -> dict[str, int]:
     """Run every Task in order, one record each; returns the count of each Task status."""
     counts = {status: 0 for status in task_budget.TASK_STATUSES}
     with harness_agent.DeepSeekHarnessAgent(
@@ -202,7 +209,8 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
                 "task_message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
                 "seed": config.task_seed(index),
             }
-            proxy.begin_task(Sampling(config.temperature, config.top_p, config.task_seed(index)))
+            proxy.begin_task(Sampling(config.temperature, config.top_p, config.task_seed(index)),
+                             example_index=index, problem_id=problem.problem_id)
             outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s)
             record.update(outcome.record_fields())
             if outcome.result is not None:

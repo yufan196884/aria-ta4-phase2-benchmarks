@@ -61,6 +61,10 @@ _Avoid_: Achieved concurrency (ambiguous)
 The sum of Task latencies divided by the Run's wall time. Cost and energy are divided across Tasks by this value.
 _Avoid_: Achieved concurrency (ambiguous)
 
+**Model request**:
+One chat-completions call the harness makes to the Serving engine during a Task. Each has a request kind: `agent` (an ordinary turn) or `compaction` (a Compaction summary). The recording proxy writes one `detailed-results` row per Model request.
+_Avoid_: Turn (a turn may retry), call
+
 **Tool wait**:
 The part of a Task's latency not spent in model requests, mostly Verifier calls.
 _Avoid_: Idle time, CPU time

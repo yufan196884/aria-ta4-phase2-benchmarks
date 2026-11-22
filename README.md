@@ -26,7 +26,7 @@ These are experiment-planning assumptions, not measured token counts or guarante
 - **Requested concurrency:** a run parameter (default 1). Both peak task concurrency (the operating point) and average task concurrency (used in cost and energy) are reported.
 - **Grading** is a separate pass after the run, on its own Verifier instance, and is excluded from task latency (unlike Phase 1, whose latency included the LLM judge).
 - **Infrastructure errors** (serving engine, harness or Verifier failures) mark a task `error`. The run can be resumed to re-run only those tasks, and the retry count is reported. Task success is always out of `N`.
-- **Sampling:** Phase 1 defaults (temperature 1.0, seed = 42 + task index, `top_p` unset), all configurable per model (`temperature`, `top_p`, `seed_base`). The Harness cannot set these itself, so the runner's local sampling proxy adds them to every model request.
+- **Sampling:** Phase 1 defaults (temperature 1.0, seed = 42 + task index, `top_p` unset), all configurable per model (`temperature`, `top_p`, `seed_base`). The Harness cannot set these itself, so the runner's local recording proxy adds them to every model request.
 - **Task success:** decided only by a grader outside the agent, from the agent's final submission alone. The grader takes the original, unmodified PutnamBench statement, inserts the agent's final proof (and `*_solution` definition where there is one), compiles it in the pinned Lean/Mathlib environment, and rejects `sorry`, `admit`, new axioms, or any change to the statement. A missing or unparsable final submission is not solved. The agent's `verify_lean` results are feedback only.
 - **Configuration:** one YAML run config per run; any field can be overridden on the CLI. The fully resolved config is saved with the results.
 - **Portability:** the benchmark runner only takes endpoint URLs and a serving-engine name. Platform-specific deployment recipes (EIDF Kubernetes, shell hosts such as vast.ai) are kept separately.
@@ -67,7 +67,7 @@ This repository is **not** a fork: the main repository does not yet exist. See `
 
 ## Status
 
-Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. GPU serving deployment, official PutnamBench grading, and benchmark throughput instrumentation are not yet implemented.
+Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. A local recording proxy writes one Phase-1-format `detailed-results` row per model request (Task, request kind, timestamps, engine-reported tokens). GPU serving deployment, official PutnamBench grading, and the aggregated metrics files are not yet implemented.
 
 ## Lean 4 proof verification (PutnamBench)
 
@@ -75,4 +75,4 @@ The PutnamBench runner uses a separate CPU-based Kimina Lean verification servic
 
 ## Running PutnamBench with DeepSeek Harness
 
-The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Formal proof grading and GPU throughput metrics are **not yet implemented**.
+The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Formal proof grading and the aggregated throughput metrics are **not yet implemented**.
