@@ -19,6 +19,10 @@ harness_patch: configs/deepseek_harness/eidf.patch.yml
 # Task budget. The clock starts with the Task's agent session; at the cap the
 # Task stops at once (status wall_clock_exhausted, no extra submit turn).
 wall_clock_cap_s: 3600
+# Generated tokens (reasoning + output, compaction requests included, prompt
+# tokens excluded) per Task; at the cap the Task stops at once (status
+# token_cap_exhausted). null = no cap.
+token_cap: null
 # Agent settings (all recorded in metadata.json). Sampling defaults follow
 # Phase 1; set them per model, since models recommend different values.
 verify_lean_timeout_s: 60  # a timeout is returned to the agent as a tool error

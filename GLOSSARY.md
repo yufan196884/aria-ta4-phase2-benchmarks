@@ -31,11 +31,11 @@ One agent session that attempts one Problem within a Run (pass@1: one Task per P
 _Avoid_: Attempt, episode, request
 
 **Task budget**:
-The limits the runner enforces on a Task: a wall-clock cap and a token cap. A Task that hits either one ends without further submission.
+The limits the runner enforces on a Task: a wall-clock cap and a token cap. A Task that hits either one ends without further submission. The token cap counts generated tokens (reasoning and visible output) of all the Task's Model requests, compaction included, but not prompt tokens; it is off by default.
 _Avoid_: Timeout, max tokens
 
 **Task status**:
-How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
+How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it), `token_cap_exhausted` (its generated tokens reached the token cap) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
 _Avoid_: Result, outcome (for this field)
 
 **Context window**:

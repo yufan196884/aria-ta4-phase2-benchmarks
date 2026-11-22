@@ -68,7 +68,11 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
             "clock": "starts with the Task's agent session (not while queued); includes model time, "
                      "tool wait and compaction; excludes grading",
             "on_wall_clock_cap": "session stopped at once, no extra submit turn; status wall_clock_exhausted",
-            "token_cap": None,
+            "token_cap": config.token_cap,
+            "token_cap_counts": "generated tokens (completion_tokens, reasoning included) of all the Task's "
+                                "model requests, compaction included; prompt tokens excluded; null = no cap",
+            "on_token_cap": "checked as each model request ends; session stopped at once, no extra submit "
+                            "turn; status token_cap_exhausted",
         },
         "verify_lean": {
             "timeout_s": config.verify_lean_timeout_s,
@@ -209,9 +213,13 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
                 "task_message_sha256": hashlib.sha256(message.encode("utf-8")).hexdigest(),
                 "seed": config.task_seed(index),
             }
-            proxy.begin_task(Sampling(config.temperature, config.top_p, config.task_seed(index)),
-                             example_index=index, problem_id=problem.problem_id)
-            outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s)
+            token_cap = task_budget.TokenCapSignal()
+            proxy.begin_task(
+                Sampling(config.temperature, config.top_p, config.task_seed(index)),
+                example_index=index, problem_id=problem.problem_id,
+                token_cap=config.token_cap, on_token_cap=token_cap.reach,
+            )
+            outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
             record.update(outcome.record_fields())
             if outcome.result is not None:
                 record.update(asdict(outcome.result))
@@ -225,19 +233,21 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
 
 
 def _run_task(agent: Any, problem_id: str, message: str,
-              wall_clock_cap_s: float) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
+              wall_clock_cap_s: float, token_cap: task_budget.TokenCapSignal | None = None,
+              ) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
     # Starting (or restarting) the runtime is not part of the Task's session, so not of its clock.
     try:
         agent.start()
     except Exception as exc:
         return task_budget.error_outcome(exc, datetime.now(timezone.utc), time.perf_counter())
-    outcome = task_budget.run_with_wall_clock_cap(
+    outcome = task_budget.run_with_task_budget(
         lambda: agent.solve(problem_id, message), agent.abort, wall_clock_cap_s,
+        token_cap=token_cap,
     )
     outcome = classify_harness_finish(outcome)
     if outcome.status == task_budget.ERROR:
         # The runtime may be broken: drop it so the next Task starts on a fresh one
-        # (at the cap, run_with_wall_clock_cap has already aborted it).
+        # (at either cap, run_with_task_budget has already aborted it).
         try:
             agent.abort()
         except Exception:
