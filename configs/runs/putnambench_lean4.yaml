@@ -1,0 +1,18 @@
+# PutnamBench Run config (one file per Run). Any field can be overridden on the
+# CLI, e.g. --n 1 --llm-base-url http://localhost:8000/v1.
+# Endpoints are plain URLs: the runner never talks to Kubernetes or relies on
+# cluster DNS. Fill them in for your Platform (port-forward, vast.ai, ...).
+language: lean4            # lean4 | isabelle | coq (only lean4 implemented)
+n: 100                     # first N Problems by problem ID
+model: glm-5.3-flash       # served model ID from /v1/models
+llm_base_url: http://localhost:8000/v1
+verifier_url: http://localhost:8001
+engine: vllm               # serving-engine label (vllm | sglang)
+accelerator: H100
+accelerator_count: 8
+concurrency: 1             # requested concurrency (only 1 implemented)
+context_window: 1048576    # matches vLLM --max-model-len
+max_output_tokens_per_request: 8192
+results_root: results
+putnambench_root: third_party/PutnamBench
+harness_patch: configs/deepseek_harness/eidf.patch.yml
