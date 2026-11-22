@@ -18,7 +18,11 @@ For every ``/chat/completions`` request it:
   token and stream end, engine-reported tokens and the HTTP status. Rows are
   appended and flushed as each request ends.
 
-Per Task it also adds up the engine-reported ``usage`` of successful requests.
+Per Task it also adds up the engine-reported ``usage`` of successful requests
+and, when the Task has a token cap, calls the Task's ``on_token_cap`` once its generated tokens (``completion_tokens``, reasoning included, of all
+requests, compaction included) reach the cap. Usage arrives at the end of a
+request, so this happens after the request that reaches the cap ends, before
+the Harness sees that end.
 A request belongs to the Task that was active when it started, so one still in
 flight when its Task was stopped never counts toward the next Task. Other
 requests (e.g. ``/models``) are forwarded unchanged and not recorded.
@@ -35,7 +39,7 @@ import json
 from pathlib import Path
 import threading
 import time
-from typing import IO, Any, Optional
+from typing import IO, Any, Callable, Optional
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -113,6 +117,9 @@ class _Task:
     sampling: Sampling
     example_index: int
     problem_id: Optional[str]
+    token_cap: Optional[int] = None
+    on_token_cap: Optional[Callable[[], None]] = None
+    token_cap_reached: bool = False
     usage: TaskUsage = field(default_factory=TaskUsage)
     next_request_index: int = 0
 
@@ -145,9 +152,14 @@ class RecordingProxy:
         prefix = urllib.parse.urlsplit(self.upstream).path
         return f"http://{host}:{port}{prefix}"
 
-    def begin_task(self, sampling: Sampling, *, example_index: int, problem_id: Optional[str] = None) -> None:
+    def begin_task(self, sampling: Sampling, *, example_index: int, problem_id: Optional[str] = None,
+                   token_cap: Optional[int] = None, on_token_cap: Optional[Callable[[], None]] = None) -> None:
+        """Make this the active Task. ``on_token_cap`` is called once, when its generated tokens reach ``token_cap``."""
+        if token_cap is not None and token_cap < 1:
+            raise ValueError("token_cap must be positive")
         with self._lock:
-            self._task = _Task(sampling=sampling, example_index=example_index, problem_id=problem_id)
+            self._task = _Task(sampling=sampling, example_index=example_index, problem_id=problem_id,
+                               token_cap=token_cap, on_token_cap=on_token_cap)
 
     def end_task(self) -> TaskUsage:
         with self._lock:
@@ -187,13 +199,19 @@ class RecordingProxy:
                         usage: Any, counted: bool) -> None:
         full = {"example_index": task.example_index, "request_index": request_index,
                 **row, "problem_id": task.problem_id}
+        reached_now = False
         with self._lock:
             if counted:
                 task.usage.requests += 1
                 task.usage.add(usage)
+                if (task.token_cap is not None and not task.token_cap_reached
+                        and task.usage.output_tokens >= task.token_cap):
+                    task.token_cap_reached = reached_now = True
             if self._rows is not None:
                 self._rows.write(json.dumps(full, ensure_ascii=False) + "\n")
                 self._rows.flush()
+        if reached_now and task.on_token_cap is not None:
+            task.on_token_cap()
 
     def _handler_class(self) -> type[BaseHTTPRequestHandler]:
         proxy = self

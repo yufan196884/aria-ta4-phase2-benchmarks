@@ -168,6 +168,29 @@ class ProxyTests(unittest.TestCase):
         self.assertIsNone(unstreamed["prefill_time_s"])
         self.assertFalse(unstreamed["streamed"])
 
+    def test_token_cap_counts_generated_tokens_including_compaction(self):
+        calls = []
+        self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0, token_cap=14, on_token_cap=lambda: calls.append(1))
+        post(self.url, {"model": "m", "stream": True, "messages": []})  # 7 generated tokens
+        self.assertEqual(calls, [])  # prompt tokens (10) are not counted
+        post(self.url, {"model": "m", "stream": True, "messages": COMPACTION_MESSAGES})  # 14: cap reached
+        self.assertEqual(calls, [1])
+        post(self.url, {"model": "m", "messages": []})
+        self.assertEqual(calls, [1])  # signalled once
+        self.assertEqual(self.proxy.end_task().output_tokens, 21)
+
+    def test_failed_requests_do_not_count_toward_token_cap(self):
+        calls = []
+        self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0, token_cap=1, on_token_cap=lambda: calls.append(1))
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            post(self.url, {"model": "missing", "messages": []})
+        caught.exception.read()
+        self.assertEqual(calls, [])
+
+    def test_token_cap_must_be_positive(self):
+        with self.assertRaises(ValueError):
+            self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0, token_cap=0)
+
     def test_rows_are_written_as_each_request_ends(self):
         self.proxy.begin_task(Sampling(1.0, None, 42), example_index=0)
         post(self.url, {"model": "m", "stream": True, "messages": []})

@@ -54,6 +54,7 @@ class ResolveConfigTests(unittest.TestCase):
         config = resolve_config(BASE, {})
         self.assertEqual(config.verify_lean_timeout_s, 60.0)
         self.assertEqual(config.wall_clock_cap_s, 3600.0)
+        self.assertIsNone(config.token_cap)  # off by default
         self.assertEqual((config.temperature, config.top_p, config.seed_base), (1.0, None, 42))
         self.assertEqual(config.context_window, 1_048_576)
         self.assertTrue(config.thinking and config.preserve_thinking)
@@ -67,11 +68,14 @@ class ResolveConfigTests(unittest.TestCase):
         self.assertEqual((config.thinking, config.preserve_thinking), (False, False))
         self.assertEqual(config.verify_lean_timeout_s, 30.0)
         self.assertIsNone(resolve_config({**BASE, "top_p": 0.9}, {"top_p": "null"}).top_p)
+        self.assertEqual(resolve_config(BASE, {"token_cap": "200000"}).token_cap, 200_000)
+        self.assertIsNone(resolve_config({**BASE, "token_cap": 5}, {"token_cap": "null"}).token_cap)
 
     def test_bad_agent_settings(self):
         for override, message in [
             ({"verify_lean_timeout_s": 0}, "verify_lean_timeout_s"),
             ({"wall_clock_cap_s": 0}, "wall_clock_cap_s"),
+            ({"token_cap": 0}, "token_cap"),
             ({"top_p": 1.5}, "top_p"),
             ({"temperature": -1}, "temperature"),
             ({"thinking": "maybe"}, "true or false"),

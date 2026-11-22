@@ -14,6 +14,7 @@ from fake_engine import FakeEngine, post
 from aria_ta4_phase2.agents.deepseek_harness_agent import HarnessTaskResult
 from aria_ta4_phase2.runners import run_putnambench
 from aria_ta4_phase2.runners.run_config import resolve_config
+from aria_ta4_phase2.serving.request_telemetry import COMPACTION_MARKER
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha256
 
 
@@ -26,6 +27,7 @@ class FakeAgent:
     events: list[str] = []
     start_failures = 0  # the next N start() calls inside the Run raise
     model_turns = 0  # streamed model requests each solve() sends through LLM_BASE_URL
+    compaction_every = 0  # every k-th of those is a compaction request (0: never)
 
     def __init__(self, **kwargs):
         FakeAgent.kwargs = kwargs
@@ -59,9 +61,13 @@ class FakeAgent:
         if not self.running:
             raise RuntimeError("runtime not running")
         FakeAgent.messages.append(prompt)
-        for _ in range(FakeAgent.model_turns):
+        for turn in range(1, FakeAgent.model_turns + 1):
+            if self._aborted.is_set():
+                raise ConnectionError("DeepSeek Harness runtime closed")
+            compact = FakeAgent.compaction_every and turn % FakeAgent.compaction_every == 0
+            text = COMPACTION_MARKER + " for this AI coding assistant." if compact else prompt
             post(os.environ["LLM_BASE_URL"] + "/chat/completions",
-                 {"model": "glm", "stream": True, "messages": [{"role": "user", "content": prompt}]})
+                 {"model": "glm", "stream": True, "messages": [{"role": "user", "content": text}]})
         if task_id in FakeAgent.hang:
             self._aborted.wait(10)
             raise ConnectionError("DeepSeek Harness runtime closed")
@@ -96,6 +102,7 @@ class OfflineRunTests(unittest.TestCase):
         FakeAgent.events = []
         FakeAgent.start_failures = 0
         FakeAgent.model_turns = 0
+        FakeAgent.compaction_every = 0
         self.patches = [
             mock.patch("aria_ta4_phase2.agents.deepseek_harness_agent.DeepSeekHarnessAgent", FakeAgent),
             mock.patch.object(run_putnambench, "putnambench_commit", return_value="abc123"),
@@ -204,7 +211,37 @@ class OfflineRunTests(unittest.TestCase):
         # Aborted at the cap, then a fresh runtime started for the next Task.
         self.assertEqual(FakeAgent.events[:3], ["start", "abort", "start"])
         summary = json.loads((run_dir / "run_summary.json").read_text())
-        self.assertEqual(summary["status_counts"], {"completed": 1, "wall_clock_exhausted": 1, "error": 1})
+        self.assertEqual(summary["status_counts"],
+                         {"completed": 1, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "error": 1})
+
+    def test_token_cap_off_by_default_and_recorded(self):
+        meta = json.loads((run_putnambench.run(self.config) / "metadata.json").read_text())
+        self.assertIsNone(meta["config"]["token_cap"])
+        self.assertIsNone(meta["agent_settings"]["task_budget"]["token_cap"])
+        capped = run_putnambench.run(replace(self.config, token_cap=10, results_root=self.config.results_root + "2"))
+        meta = json.loads((capped / "metadata.json").read_text())
+        self.assertEqual(meta["agent_settings"]["task_budget"]["token_cap"], 10)
+
+    def test_reaching_token_cap_stops_task(self):
+        engine = FakeEngine(chunk_delay_s=0)  # 7 generated tokens per request
+        self.addCleanup(engine.close)
+        FakeAgent.model_turns = 1000  # would run far past the cap if not stopped
+        FakeAgent.compaction_every = 2
+        run_dir = run_putnambench.run(replace(self.config, llm_base_url=engine.base_url, token_cap=10))
+        records = self.read_records(run_dir)
+        self.assertEqual([r["status"] for r in records], ["token_cap_exhausted"] * 3)
+        for record in records:
+            self.assertNotIn("final_response", record)  # no extra submit turn
+            self.assertNotIn("error_type", record)
+            # Reached by the 2nd request (a compaction); stopped before the Harness could send many more.
+            self.assertGreaterEqual(record["usage"]["output_tokens"], 14)
+            self.assertLessEqual(record["usage"]["requests"], 3)
+        meta = json.loads((run_dir / "metadata.json").read_text())
+        rows = [json.loads(line) for line in (run_dir / meta["detailed_results_file"]).read_text().splitlines()]
+        self.assertEqual([r["request_kind"] for r in rows[:2]], ["agent", "compaction"])
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertEqual(summary["status_counts"],
+                         {"completed": 0, "wall_clock_exhausted": 0, "token_cap_exhausted": 3, "error": 0})
 
     def test_task_records_have_timestamps_and_status(self):
         run_dir = run_putnambench.run(self.config)

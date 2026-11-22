@@ -31,7 +31,9 @@ Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language value
 
 ### Task budget and Task status
 
-`wall_clock_cap_s` (default `3600`) is the per-Task wall-clock cap. The clock starts when the Task's agent session starts, not while the Task waits for a concurrency slot or for the Harness runtime to start. It includes model time, tool wait (Verifier calls) and compaction, and excludes grading. When the cap is hit, the runner stops the session at once: the SDK has no per-session cancel, so it closes the Harness runtime (its subprocess and MCP tool) and starts a fresh one for the next Task. The agent gets no extra "submit now" turn, so the Task is not Solved. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`. The token cap is not implemented yet.
+`wall_clock_cap_s` (default `3600`) is the per-Task wall-clock cap. The clock starts when the Task's agent session starts, not while the Task waits for a concurrency slot or for the Harness runtime to start. It includes model time, tool wait (Verifier calls) and compaction, and excludes grading. When the cap is hit, the runner stops the session at once: the SDK has no per-session cancel, so it closes the Harness runtime (its subprocess and MCP tool) and starts a fresh one for the next Task. The agent gets no extra "submit now" turn, so the Task is not Solved. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`.
+
+`token_cap` (default `null`, no cap) is the per-Task cap on generated tokens: the engine-reported `completion_tokens` (reasoning included) summed over all the Task's successful model requests, compaction requests included. Prompt tokens are not counted, since compaction re-sends history. The [recording proxy](#recording-proxy) counts them. Engines report usage at the end of a request, so the cap is checked as each request ends: the proxy signals the runner before passing that end to the Harness, and the runner stops the session at once, as at the wall-clock cap, with no grace turn. A Task can therefore end above the cap by at most the request that reached it (≤ `max_output_tokens_per_request`). A Task whose tokens reach the cap is `token_cap_exhausted` even if the agent finished in that same request. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`.
 
 Every Task ends with exactly one `status`:
 
@@ -39,6 +41,7 @@ Every Task ends with exactly one `status`:
 |---|---|
 | `completed` | The agent finished on its own. Only these Tasks have a final submission for the Grader. |
 | `wall_clock_exhausted` | The wall-clock cap stopped the Task. |
+| `token_cap_exhausted` | The Task's generated tokens reached the token cap. |
 | `error` | An infrastructure failure, not a model failure: an exception from the Harness (crash, runtime that will not start, transport error) or a session the Harness ended with finish reason `error` (e.g. the serving engine kept returning 5xx, or the Verifier was unreachable). `error_type` and `error` hold the exception type and message (`HarnessFinishError` and the Harness diagnostic for a finish reason `error`). After an error the runtime is restarted for the next Task. |
 
 A model request still in flight when its Task was stopped is counted, if it completes at all, toward the stopped Task's usage, never toward the next Task's.
@@ -108,7 +111,7 @@ The Problem selection is the first `n` of the 672 Lean 4 Problems sorted by prob
 Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`. The runner refuses to overwrite an existing Run directory. Outputs:
 
 - `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
-- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`wall_clock_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until grading)
+- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until grading)
 - `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`: one row per model request (see [Recording proxy](#recording-proxy)); its name is also in `metadata.json` as `detailed_results_file`
 - `run_summary.json`: Task count, count per status and Run wall time
 - `workspace/`, `dsh-home/sessions/`: the harness workdir and durable agent session traces
