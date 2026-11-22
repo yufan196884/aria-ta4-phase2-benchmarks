@@ -53,6 +53,7 @@ class ResolveConfigTests(unittest.TestCase):
     def test_agent_setting_defaults(self):
         config = resolve_config(BASE, {})
         self.assertEqual(config.verify_lean_timeout_s, 60.0)
+        self.assertEqual(config.wall_clock_cap_s, 3600.0)
         self.assertEqual((config.temperature, config.top_p, config.seed_base), (1.0, None, 42))
         self.assertEqual(config.context_window, 1_048_576)
         self.assertTrue(config.thinking and config.preserve_thinking)
@@ -70,6 +71,7 @@ class ResolveConfigTests(unittest.TestCase):
     def test_bad_agent_settings(self):
         for override, message in [
             ({"verify_lean_timeout_s": 0}, "verify_lean_timeout_s"),
+            ({"wall_clock_cap_s": 0}, "wall_clock_cap_s"),
             ({"top_p": 1.5}, "top_p"),
             ({"temperature": -1}, "temperature"),
             ({"thinking": "maybe"}, "true or false"),

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -14,22 +15,53 @@ from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha2
 
 
 class FakeAgent:
+    """Stub agent. Problems in ``hang`` block until aborted; ``finish_error`` ends with reason 'error'."""
     messages: list[str] = []
     kwargs: dict = {}
+    hang: set[str] = set()
+    finish_error: set[str] = set()
+    events: list[str] = []
+    start_failures = 0  # the next N start() calls inside the Run raise
 
     def __init__(self, **kwargs):
         FakeAgent.kwargs = kwargs
+        self._aborted = threading.Event()
+        self.running = False
 
     def __enter__(self):
+        FakeAgent.events.append("start")
+        self.running = True
         return self
 
     def __exit__(self, *exc):
-        return None
+        self.running = False
+
+    def start(self):
+        if FakeAgent.start_failures:
+            FakeAgent.start_failures -= 1
+            self.running = False
+            raise OSError("dsh binary missing")
+        if not self.running:
+            FakeAgent.events.append("start")
+            self._aborted = threading.Event()
+            self.running = True
+
+    def abort(self):
+        FakeAgent.events.append("abort")
+        self.running = False
+        self._aborted.set()
 
     def solve(self, task_id, prompt):
+        if not self.running:
+            raise RuntimeError("runtime not running")
         FakeAgent.messages.append(prompt)
+        if task_id in FakeAgent.hang:
+            self._aborted.wait(10)
+            raise ConnectionError("DeepSeek Harness runtime closed")
         if task_id.endswith("b1"):
             raise ConnectionError("engine down")
+        if task_id in FakeAgent.finish_error:
+            return HarnessTaskResult(task_id, "provider returned 500", "error", "s-" + task_id, 2)
         return HarnessTaskResult(task_id, "```lean\n```", "completed", "s-" + task_id, 3)
 
 
@@ -52,6 +84,10 @@ class OfflineRunTests(unittest.TestCase):
         }, {})
         FakeAgent.messages = []
         FakeAgent.kwargs = {}
+        FakeAgent.hang = set()
+        FakeAgent.finish_error = set()
+        FakeAgent.events = []
+        FakeAgent.start_failures = 0
         self.patches = [
             mock.patch("aria_ta4_phase2.agents.deepseek_harness_agent.DeepSeekHarnessAgent", FakeAgent),
             mock.patch.object(run_putnambench, "putnambench_commit", return_value="abc123"),
@@ -117,6 +153,64 @@ class OfflineRunTests(unittest.TestCase):
             run_putnambench.run(self.config)
             with self.assertRaises(FileExistsError):
                 run_putnambench.run(self.config)
+
+    def read_records(self, run_dir):
+        return [json.loads(line) for line in (run_dir / "tasks.jsonl").read_text().splitlines()]
+
+    def test_wall_clock_cap_recorded_in_metadata(self):
+        run_dir = run_putnambench.run(replace(self.config, wall_clock_cap_s=120))
+        meta = json.loads((run_dir / "metadata.json").read_text())
+        self.assertEqual(meta["config"]["wall_clock_cap_s"], 120.0)
+        self.assertEqual(meta["agent_settings"]["task_budget"]["wall_clock_cap_s"], 120.0)
+
+    def test_task_over_cap_is_exhausted_and_next_task_unaffected(self):
+        FakeAgent.hang = {"putnam_1962_a1"}
+        run_dir = run_putnambench.run(replace(self.config, wall_clock_cap_s=0.3))
+        records = self.read_records(run_dir)
+        self.assertEqual([r["status"] for r in records], ["wall_clock_exhausted", "completed", "error"])
+        exhausted, after = records[0], records[1]
+        self.assertGreaterEqual(exhausted["wall_time_s"], 0.3)
+        self.assertLess(exhausted["wall_time_s"], 5)
+        self.assertNotIn("error_type", exhausted)
+        self.assertNotIn("final_response", exhausted)  # no extra submit turn, nothing to grade
+        self.assertIsNone(exhausted["solved"])
+        self.assertEqual(after["finish_reason"], "completed")
+        # Aborted at the cap, then a fresh runtime started for the next Task.
+        self.assertEqual(FakeAgent.events[:3], ["start", "abort", "start"])
+        summary = json.loads((run_dir / "run_summary.json").read_text())
+        self.assertEqual(summary["status_counts"], {"completed": 1, "wall_clock_exhausted": 1, "error": 1})
+
+    def test_task_records_have_timestamps_and_status(self):
+        run_dir = run_putnambench.run(self.config)
+        records = self.read_records(run_dir)
+        for record in records:
+            started = datetime.fromisoformat(record["started_at"])
+            ended = datetime.fromisoformat(record["ended_at"])
+            self.assertIsNotNone(started.tzinfo)
+            self.assertLessEqual(started, ended)
+            self.assertIn(record["status"], ("completed", "wall_clock_exhausted", "error"))
+        self.assertLessEqual(datetime.fromisoformat(records[0]["ended_at"]),
+                             datetime.fromisoformat(records[1]["started_at"]))
+
+    def test_infrastructure_failures_are_error_with_type_and_message(self):
+        FakeAgent.finish_error = {"putnam_1962_a2"}
+        run_dir = run_putnambench.run(self.config)
+        records = {r["problem_id"]: r for r in self.read_records(run_dir)}
+        raised = records["putnam_1962_b1"]
+        self.assertEqual((raised["status"], raised["error_type"], raised["error"]),
+                         ("error", "ConnectionError", "engine down"))
+        finished = records["putnam_1962_a2"]
+        self.assertEqual((finished["status"], finished["error_type"], finished["error"]),
+                         ("error", "HarnessFinishError", "provider returned 500"))
+        self.assertEqual(records["putnam_1962_a1"]["status"], "completed")
+        self.assertNotIn("error_type", records["putnam_1962_a1"])
+
+    def test_runtime_that_will_not_start_is_error(self):
+        FakeAgent.start_failures = 1
+        records = self.read_records(run_putnambench.run(self.config))
+        self.assertEqual((records[0]["status"], records[0]["error_type"], records[0]["error"]),
+                         ("error", "OSError", "dsh binary missing"))
+        self.assertEqual(records[1]["status"], "completed")
 
     def test_concurrency_above_one_not_implemented(self):
         with self.assertRaises(NotImplementedError):

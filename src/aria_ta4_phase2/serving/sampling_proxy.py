@@ -12,7 +12,8 @@ proxy copies it across.
 
 Per Task it adds up the ``usage`` the serving engine reports. vLLM and SGLang
 count reasoning tokens in ``completion_tokens``, so output tokens include
-reasoning tokens.
+reasoning tokens. Usage goes to the Task that sent the request, so a request
+still in flight when its Task was stopped never counts toward the next Task.
 
 The proxy holds one active Task's sampling state, so it supports requested
 concurrency 1 only.
@@ -171,8 +172,11 @@ class SamplingProxy:
                 prefix = urllib.parse.urlsplit(proxy.upstream).path
                 path = self.path[len(prefix):] if prefix and self.path.startswith(prefix) else self.path
                 is_chat = body is not None and path.split("?")[0].rstrip("/").endswith("/chat/completions")
+                with proxy._state.lock:
+                    sampling = proxy._state.sampling
+                    task_usage = proxy._state.usage  # the sending Task's, even if it ends meanwhile
                 if is_chat:
-                    body = self._rewrite(body)
+                    body = self._rewrite(body, sampling)
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_BY_HOP}
                 request = urllib.request.Request(
                     proxy.upstream + path, data=body, headers=headers, method=self.command,
@@ -185,11 +189,12 @@ class SamplingProxy:
                     self.send_error(502, f"Upstream request failed: {exc}")
                     return
                 with response:
-                    self._relay(response, count_usage=is_chat)
+                    try:
+                        self._relay(response, task_usage if is_chat else None)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return  # the client went away, e.g. its Task was stopped at the wall-clock cap
 
-            def _rewrite(self, body: bytes) -> bytes:
-                with proxy._state.lock:
-                    sampling = proxy._state.sampling
+            def _rewrite(self, body: bytes, sampling: Optional[Sampling]) -> bytes:
                 if sampling is None:
                     return body
                 try:
@@ -200,7 +205,8 @@ class SamplingProxy:
                     return body
                 return json.dumps(apply_sampling(parsed, sampling)).encode("utf-8")
 
-            def _relay(self, response: Any, *, count_usage: bool) -> None:
+            def _relay(self, response: Any, task_usage: Optional[TaskUsage]) -> None:
+                count_usage = task_usage is not None
                 status = getattr(response, "status", None) or response.getcode()
                 self.send_response(status)
                 for key, value in response.headers.items():
@@ -224,8 +230,8 @@ class SamplingProxy:
                             usage = None
                 if count_usage and status == 200:
                     with proxy._state.lock:
-                        proxy._state.usage.requests += 1
-                        proxy._state.usage.add(usage)
+                        task_usage.requests += 1
+                        task_usage.add(usage)
 
         return Handler
 

@@ -14,6 +14,7 @@ class FakeEngine:
 
     def __init__(self):
         self.bodies = []
+        self.release = threading.Event()  # a "slow" request waits for it
         engine = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -26,6 +27,8 @@ class FakeEngine:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 engine.bodies.append(body)
+                if body.get("model") == "slow":
+                    engine.release.wait(10)
                 if body.get("model") == "missing":
                     self._send(404, "application/json", b'{"error": "no such model"}')
                     return
@@ -122,6 +125,22 @@ class ProxyTests(unittest.TestCase):
     def test_other_requests_pass_through(self):
         with urllib.request.urlopen(self.proxy.base_url + "/models", timeout=10) as response:
             self.assertEqual(json.load(response), {"path": "/v1/models"})
+
+    def test_late_usage_counts_for_the_task_that_sent_it(self):
+        # A request still in flight when its Task stops (wall-clock cap) must not
+        # be counted toward the next Task.
+        self.proxy.begin_task(Sampling(1.0, None, 42))
+        sender = threading.Thread(target=post, args=(self.proxy.base_url + "/chat/completions",
+                                                     {"model": "slow", "messages": []}))
+        sender.start()
+        while not self.engine.bodies:
+            threading.Event().wait(0.01)
+        stopped = self.proxy.end_task()
+        self.proxy.begin_task(Sampling(1.0, None, 43))
+        self.engine.release.set()
+        sender.join(10)
+        self.assertEqual(self.proxy.end_task().requests, 0)
+        self.assertEqual(stopped.requests, 1)  # arrived after the record was taken
 
     def test_upstream_error_status_is_relayed(self):
         self.proxy.begin_task(Sampling(1.0, None, 0))

@@ -46,10 +46,20 @@ class DeepSeekHarnessAgent:
         self._runtime: Any = None
 
     def __enter__(self) -> "DeepSeekHarnessAgent":
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.close()
+
+    def start(self) -> None:
+        """Start the SDK runtime if it is not running (idempotent; restarts after ``abort``)."""
+        if self._runtime is not None:
+            return
         if DeepSeekHarness is None:
             raise RuntimeError("DeepSeek Harness SDK not installed: pip install -e '.[harness]'")
         Path(self.dsh_home).mkdir(parents=True, exist_ok=True)
-        self._runtime = DeepSeekHarness(
+        runtime = DeepSeekHarness(
             provider=self.provider,
             model=self.model,
             max_tokens=self.max_tokens,
@@ -59,22 +69,30 @@ class DeepSeekHarnessAgent:
             profile="sdk-minimal",
             patches=(self.patch,),
         )
-        self._runtime.__enter__()
-        return self
+        runtime.__enter__()
+        self._runtime = runtime
 
-    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
-        if self._runtime is not None:
-            try:
-                self._runtime.__exit__(exc_type, exc, tb)
-            finally:
-                self._runtime = None
+    def close(self) -> None:
+        runtime, self._runtime = self._runtime, None
+        if runtime is not None:
+            runtime.__exit__(None, None, None)
+
+    def abort(self) -> None:
+        """Stop the in-flight session now, from any thread.
+
+        The SDK has no per-session cancel, so this closes the runtime: the
+        subprocess (and its MCP tool) is shut down or killed, and a blocked
+        ``solve`` raises. Call ``start`` before the next Task.
+        """
+        self.close()
 
     def solve(self, task_id: str, prompt: str) -> HarnessTaskResult:
-        if self._runtime is None:
-            raise RuntimeError("Use DeepSeekHarnessAgent as a context manager")
+        runtime = self._runtime
+        if runtime is None:
+            raise RuntimeError("Agent runtime is not running: use it as a context manager or call start()")
         # Every task gets a distinct session. Callers must ensure unique IDs.
         session_id = "aria-putnam-" + task_id
-        result = self._runtime.run(prompt, session_id=session_id)
+        result = runtime.run(prompt, session_id=session_id)
         raw_reason = getattr(result, "finish_reason", None)
         reason = str(raw_reason) if raw_reason is not None else "unknown"
         events = getattr(result, "events", None)

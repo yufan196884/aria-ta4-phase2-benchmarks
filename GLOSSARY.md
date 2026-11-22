@@ -34,6 +34,10 @@ _Avoid_: Attempt, episode, request
 The limits the runner enforces on a Task: a wall-clock cap and a token cap. A Task that hits either one ends without further submission.
 _Avoid_: Timeout, max tokens
 
+**Task status**:
+How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
+_Avoid_: Result, outcome (for this field)
+
 **Context window**:
 The maximum number of tokens a single model request may hold. It is not a Task budget, because the harness compacts history to stay under it.
 _Avoid_: Token budget, max length
