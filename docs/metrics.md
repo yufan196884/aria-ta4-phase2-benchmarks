@@ -60,10 +60,28 @@ Three fields in `metrics_….putnambench`, all new (no Phase 1 field is replaced
 
 `engine_version`, `precision`, `cpu_type` and `num_cpus` are optional run-config fields (default `null`). They are only recorded in the Phase 1 files: in `system_environment.<engine>_version`, `model_config.precision`, `hardware.cpu_type`/`num_cpus`, and `metrics_….hardware.<engine>_version`.
 
+## Cost and energy
+
+Two new top-level sections in `metrics_…json`, `cost` and `energy`. No Phase 1 field is replaced. The formulas and hardware catalog are in `src/aria_ta4_phase2/metrics/cost_energy.py`. They are **ported** from TEASBench (`6b98e27`: `postprocessing/agentic_cost_metrics/compute_agentic_cost.py` and `postprocessing/moe_cost_metrics/hardware_catalog.py`), and nothing imports TEASBench.
+
+**Hardware catalog.** The run config's `accelerator` label selects the entry, ignoring case and punctuation (`H100`, `h-100` → `h100`; `RTX 6000` → `rtx6000`). `accelerator_count` is N. Each entry carries the GPU price and TDP, the host CPUs and their price and TDP, all with source URLs. For example, `h100` is $27,000, 700 W, with 2× Xeon Platinum 8468 ($7,214, 350 W each). Values TEASBench lacks are `null` placeholders with a note, never invented numbers: B100 and RTX 6000 entirely, and the idle draw of every part. Any figure that depends on a placeholder is `null`. A label that is not catalogued gives `cost.buy: null` and null energy.
+
+**Time split.** For each Task, LLM-active time is the sum of its model requests' `request_latency_s`, capped at the Task's latency. Tool wait is the rest. Both are measured by the recording proxy; TEASBench estimates them from TTFT and TPOT because its files have no per-request timing. Their means over Tasks are `cost.avg_llm_active_s` and `cost.avg_tool_wait_s`. `C` below is `average_task_concurrency`.
+
+| Field | Definition |
+|---|---|
+| `cost.buy.tasks_per_usd` | 1 / `cost_per_task_usd`. TEASBench `active_resource` mode: `(gpu_$/h × llm_active_s + cpu_$/h × tool_wait_s) / 3600 / C`, where `gpu_$/h = price × N × 1.2 / lifetime_h + TDP × N / 1000 × $0.15/kWh` and `cpu_$/h` is the same for the host CPUs. For datacentre parts, `lifetime_h` is 5 years × 0.9 utilisation (39,420 h); for workstation parts it is 3 years × 0.4. The GPU and CPU parts and both hourly rates are reported. |
+| `cost.rent.tasks_per_usd` | 1 / `cost_per_task_usd`, where `cost_per_task_usd = avg_e2e_latency_s × rent_usd_per_gpu_hour × N / 3600 / C` (TEASBench lumped rent). `rent_usd_per_gpu_hour` is a run-config field (default `null`, which leaves rent cost `null`). It is recorded in `cost.rent.price_per_gpu_hour_usd`. |
+| `energy.joules_per_task` | **Estimate** (`is_estimate: true`, `basis: "nameplate"`): `((GPU TDP × N + host CPU TDP × M) × llm_active_s + idle draw × N × tool_wait_s) / C`. This follows the TEASBench site's method: nameplate TDP at full draw, no measured power. |
+| `energy.tasks_per_kj` | 1000 / `joules_per_task`. |
+| `energy.decode_tokens_per_joule` | `agentic.avg_total_output_tokens` / `joules_per_task` (reasoning tokens included). |
+
+Because idle draw is a placeholder for every part, the three energy figures are `null` until an idle-draw value is sourced in `GPU_IDLE_DRAW_W`. `cost.hardware_label`, `catalog_key` and `num_gpus` record which entry was used. The definitions are also in `metadata_….json` under `metric_definitions` (`buy_cost`, `rent_cost`, `energy`, `hardware_catalog`).
+
 ## Not yet produced
 
-Cost (tasks/$), energy (tasks/kJ, decode tokens/J) and GPU/CPU utilization. The utilization fields are empty strings, as in Phase 1.
+GPU/CPU utilization. The utilization fields are empty strings, as in Phase 1.
 
 ## Testing
 
-`tests/test_phase1_metrics.py` checks the formulas on synthetic records and compares the four files' keys and value types against a trimmed Phase 1 sample in `tests/fixtures/phase1_sample/`.
+`tests/test_cost_energy.py` reproduces a hand-calculated 8×H100 cost and energy example. `tests/test_phase1_metrics.py` checks the formulas on synthetic records and compares the four files' keys and value types against a trimmed Phase 1 sample in `tests/fixtures/phase1_sample/`.

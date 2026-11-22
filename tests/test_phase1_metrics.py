@@ -269,7 +269,7 @@ class Phase1SchemaTests(unittest.TestCase):
         config = resolve_config({
             "language": "lean4", "n": 3, "model": "glm-5.3-flash", "llm_base_url": "http://m:1/v1",
             "verifier_url": "http://v:2", "engine": "vllm", "accelerator": "H100", "accelerator_count": 8,
-            "engine_version": "0.22.0", "precision": "fp8",
+            "engine_version": "0.22.0", "precision": "fp8", "rent_usd_per_gpu_hour": 2.5,
         }, {})
         self.suffix = "putnambench-lean4_20260101_000000"
         (self.run_dir / "metadata.json").write_text(json.dumps({
@@ -346,6 +346,13 @@ class Phase1SchemaTests(unittest.TestCase):
         self.assertEqual(metrics["quality"]["eval_judge"], "putnambench-lean4-grader-v1")
         self.assertEqual(metrics["hardware"]["vllm_version"], "0.22.0")
         self.assertEqual(metrics["putnambench"]["verifier_calls"]["total_calls"], 1)
+        # Cost and energy: new sections, hardware label and rent price from the run config.
+        self.assertEqual((metrics["cost"]["hardware_label"], metrics["cost"]["rent"]["price_per_gpu_hour_usd"]),
+                         ("H100", 2.5))
+        self.assertIsNotNone(metrics["cost"]["buy"]["tasks_per_usd"])
+        self.assertTrue(metrics["energy"]["is_estimate"])
+        for name in ("buy_cost", "rent_cost", "energy", "hardware_catalog"):
+            self.assertIn(name, metadata["metric_definitions"])
         env = metadata["system_environment"]
         self.assertEqual((env["dataset"], env["num_examples"], env["timestamp"], env["observed_max_concurrency"]),
                          ("putnambench_lean4", 3, "20260101_000000", 1))

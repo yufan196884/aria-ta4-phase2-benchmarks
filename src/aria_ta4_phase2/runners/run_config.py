@@ -42,6 +42,9 @@ class RunConfig:
     precision: Optional[str] = _field("Model weight precision, e.g. fp8 or bf16; null = not recorded", None)
     cpu_type: Optional[str] = _field("CPU model of the serving host; null = not recorded", None)
     num_cpus: Optional[int] = _field("CPU count of the serving host; null = not recorded", None)
+    # Cost: the accelerator label selects the hardware catalog entry; the rent price is per GPU-hour.
+    rent_usd_per_gpu_hour: Optional[float] = _field(
+        "Rent price in USD per accelerator-hour, for rent tasks/$; null = rent cost not computed", None)
     context_window: int = _field("Context window in tokens (matches --max-model-len)", 1_048_576)
     max_output_tokens_per_request: int = _field("Max output tokens per model request", 8192)
     results_root: str = _field("Root directory for Run directories", "results")
@@ -87,6 +90,8 @@ class RunConfig:
             raise ValueError("compaction_headroom_tokens must be non-negative")
         if self.compaction_threshold_tokens() <= 0:
             raise ValueError("context_window is too small for the output reservation and compaction headroom")
+        if self.rent_usd_per_gpu_hour is not None and not self.rent_usd_per_gpu_hour > 0:
+            raise ValueError("rent_usd_per_gpu_hour must be positive (or null)")
         if self.num_cpus is not None and self.num_cpus < 1:
             raise ValueError("num_cpus must be positive (or null)")
         for name in ("model", "llm_base_url", "verifier_url", "engine", "accelerator"):

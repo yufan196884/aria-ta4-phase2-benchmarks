@@ -25,10 +25,10 @@ import math
 import statistics
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from aria_ta4_phase2.metrics.cost_energy import TEASBENCH_COMMIT, compute_cost_energy
 from aria_ta4_phase2.runners.task_budget import TASK_STATUSES
 
 AGENTCAP_COMMIT = "d687dbeb57407fb5f89e18717f4632364119beee"
-TEASBENCH_COMMIT = "6b98e2780a540322eef0873e2d89a9ebee1c4b2b"
 REQUEST_KINDS = ("agent", "compaction")
 
 METRIC_DEFINITIONS: dict[str, str] = {
@@ -75,6 +75,25 @@ METRIC_DEFINITIONS: dict[str, str] = {
                                 f"this value. Port of TEASBench {TEASBENCH_COMMIT[:7]} "
                                 "postprocessing/agentic_cost_metrics/compute_agentic_cost.py::"
                                 "achieved_concurrency.",
+    "llm_active_s": "Per Task: the sum of its model requests' request_latency_s, capped at its wall_time_s "
+                    "(= wall_time_s - tool_wait_s). Measured by the recording proxy; TEASBench estimates it "
+                    "from TTFT/TPOT.",
+    "buy_cost": "metrics_.cost.buy, TEASBench active_resource mode: (gpu_$/h x mean llm_active_s + "
+                "cpu_$/h x mean tool_wait_s) / 3600 / average_task_concurrency, where each $/h = price x "
+                "count x 1.2 / (5 yr x 0.9 utilisation in hours) + TDP x count / 1000 x $0.15/kWh "
+                "(workstation tier: 3 yr x 0.4). tasks_per_usd = 1 / cost_per_task_usd. Port of TEASBench "
+                f"{TEASBENCH_COMMIT[:7]} postprocessing/agentic_cost_metrics/compute_agentic_cost.py.",
+    "rent_cost": "metrics_.cost.rent: avg_e2e_latency_s x rent_usd_per_gpu_hour (run config) x num_gpus / 3600 "
+                 "/ average_task_concurrency (TEASBench compute_costs_lumped). Null without a rent price.",
+    "hardware_catalog": "The run config's accelerator label selects the entry (case and punctuation "
+                        f"ignored). Ported from TEASBench {TEASBENCH_COMMIT[:7]} "
+                        "postprocessing/moe_cost_metrics/hardware_catalog.py; values it lacks are null "
+                        "placeholders, and every figure depending on one is null.",
+    "energy": "metrics_.energy, an ESTIMATE from nameplate TDP, not measured power: joules_per_task = "
+              "((gpu TDP x num_gpus + host CPU TDP x num_cpus) x mean llm_active_s + idle draw x num_gpus x "
+              "mean tool_wait_s) / average_task_concurrency; tasks_per_kj = 1000 / joules_per_task; "
+              "decode_tokens_per_joule = avg_total_output_tokens / joules_per_task. Idle draw is a "
+              "placeholder (TEASBench has none), so these are null until it is sourced.",
 }
 
 
@@ -227,12 +246,15 @@ def assign_verifier_calls(calls: Iterable[Mapping[str, Any]],
 def compute_metrics(*, n: int, records: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
                     wall_time_s: float, eval_judge: str, hardware: Mapping[str, Any],
                     verifier_calls: Optional[Sequence[Mapping[str, Any]]] = None,
-                    requested_concurrency: int = 1) -> dict[str, Any]:
-    """The ``metrics_`` sections: Phase 1's four, unchanged, plus a ``putnambench`` section.
+                    requested_concurrency: int = 1,
+                    rent_usd_per_gpu_hour: Optional[float] = None) -> dict[str, Any]:
+    """The ``metrics_`` sections: Phase 1's four, unchanged, plus ``putnambench``, ``cost`` and ``energy``.
 
     ``records`` are graded ``tasks.jsonl`` records (one per Task that ran),
     ``rows`` the ``detailed-results`` rows, ``n`` the Problem selection size.
     ``verifier_calls`` is None when the Run kept no Verifier-call log.
+    ``hardware`` carries the run config's ``gpu_type`` label and ``num_gpus``, which
+    select the cost catalog entry.
     """
     if n < 1:
         raise ValueError("n must be positive")
@@ -291,16 +313,37 @@ def compute_metrics(*, n: int, records: Sequence[Mapping[str, Any]], rows: Seque
     solved = sum(1 for r in records if r.get("solved") is True)
     quality = {"acc": solved / n, "claim_coverage": "", "eval_judge": eval_judge}
 
+    extras = _putnam_extras(
+        n=n, records=records, rows=rows, per_task=per_task, totals=totals, solved=solved,
+        latencies=latencies, wall_time_s=wall_time_s, verifier_calls=verifier_calls,
+        requested_concurrency=requested_concurrency)
+    split = [s for s in (active_and_tool_wait(r, totals) for r in records) if s is not None]
     return {
         "performance": performance,
         "agentic": agentic,
         "quality": quality,
         "hardware": dict(hardware),
-        "putnambench": _putnam_extras(
-            n=n, records=records, rows=rows, per_task=per_task, totals=totals, solved=solved,
-            latencies=latencies, wall_time_s=wall_time_s, verifier_calls=verifier_calls,
-            requested_concurrency=requested_concurrency),
+        "putnambench": extras,
+        **compute_cost_energy(
+            hardware_label=str(hardware.get("gpu_type") or ""), num_gpus=int(hardware.get("num_gpus") or 0),
+            rent_usd_per_gpu_hour=rent_usd_per_gpu_hour,
+            avg_e2e_latency_s=performance["avg_e2e_latency_s"],
+            avg_llm_active_s=mean([a for a, _ in split]), avg_tool_wait_s=mean([w for _, w in split]),
+            avg_output_tokens=agentic["avg_total_output_tokens"],
+            average_task_concurrency=extras["average_task_concurrency"]),
     }
+
+
+def active_and_tool_wait(record: Mapping[str, Any], totals: Mapping[int, TaskTotals]) -> Optional[tuple[float, float]]:
+    """(LLM-active s, Tool wait s) of one Task: its model requests' latency capped at its latency, and the rest.
+
+    None for a Task with no latency, so the means cover the same Tasks as avg_e2e_latency_s.
+    """
+    wall = finite_nonnegative(record.get("wall_time_s"))
+    if wall is None:
+        return None
+    active = min(wall, totals.get(int(record["task_index"]), TaskTotals()).request_latency_s)
+    return active, wall - active
 
 
 def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wall_time_s,
