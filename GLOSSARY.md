@@ -1,0 +1,84 @@
+# ARIA TA4 Phase 2 Benchmarking
+
+Running open-source LLM agents on formal-maths datasets across serving engines and hardware, and measuring cost, speed, energy and quality the same way as Phase 1 (TEASBench).
+
+## Dataset
+
+**Problem**:
+One PutnamBench theorem in one formal language, identified by its problem ID (e.g. `putnam_1962_a2`). The same Putnam question in Lean and in Coq is two different Problems.
+_Avoid_: Question, theorem file, item
+
+**Language**:
+The formal proof language a Problem is written in: `lean4`, `isabelle` or `coq`.
+_Avoid_: Prover, backend, formal system
+
+**Problem selection**:
+The first N Problems of one Language, ordered by problem ID.
+_Avoid_: Subset, split, sample
+
+**Solution definition**:
+The answer a Problem asks for, which the agent must fill in (the `*_solution` definition) in addition to the proof.
+_Avoid_: Answer abbrev
+
+## Execution
+
+**Run**:
+One execution of the benchmark: a Problem selection, run on one model, serving engine and hardware configuration with fixed run parameters.
+_Avoid_: Experiment, job, sweep
+
+**Task**:
+One agent session that attempts one Problem within a Run (pass@1: one Task per Problem).
+_Avoid_: Attempt, episode, request
+
+**Task budget**:
+The limits the runner enforces on a Task: a wall-clock cap and a token cap. A Task that hits either one ends without further submission.
+_Avoid_: Timeout, max tokens
+
+**Context window**:
+The maximum number of tokens a single model request may hold. It is not a Task budget, because the harness compacts history to stay under it.
+_Avoid_: Token budget, max length
+
+**Compaction**:
+The harness summarising earlier history so that a Task can continue past the Context window.
+_Avoid_: Truncation, summarisation
+
+**Final submission**:
+The proof in the agent's last message, in the required format. It is the only thing the Grader judges.
+_Avoid_: Answer, output, best proof
+
+**Requested concurrency**:
+The number of Tasks the Run is configured to execute at once.
+
+**Peak task concurrency**:
+The largest number of Tasks running at once during a Run. It is the reported operating point.
+_Avoid_: Achieved concurrency (ambiguous)
+
+**Average task concurrency**:
+The sum of Task latencies divided by the Run's wall time. Cost and energy are divided across Tasks by this value.
+_Avoid_: Achieved concurrency (ambiguous)
+
+**Tool wait**:
+The part of a Task's latency not spent in model requests, mostly Verifier calls.
+_Avoid_: Idle time, CPU time
+
+**Serving engine**:
+The software that serves the model behind an OpenAI-compatible API (vLLM, SGLang).
+_Avoid_: Backend, server
+
+**Platform**:
+Where the services run (e.g. EIDF Kubernetes, a vast.ai shell instance). The benchmark itself does not depend on it.
+_Avoid_: Cluster, environment
+
+## Verification
+
+**Verifier**:
+The service that compiles formal code for one Language (Kimina for Lean 4). The agent calls it as a tool, and its results are feedback only.
+_Avoid_: Checker, Lean server (as a role name)
+
+**Grader**:
+The trusted judge outside the agent. It decides whether a Task solved its Problem against the original, unmodified statement.
+_Avoid_: Verifier, evaluator, scorer
+
+**Solved**:
+A Task whose final proof the Grader accepts. Task success (%) is the fraction of Tasks in a Run that are Solved.
+_Avoid_: Passed, compiled, verified

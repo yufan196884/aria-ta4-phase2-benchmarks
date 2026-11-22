@@ -8,9 +8,29 @@ Personal development repository for the next phase of ARIA TA4 / TEASBench bench
 - **Tasks:** IMO AnswerBench v2 (100 problems) and PutnamBench (100 problems; Lean environment where applicable)
 - **Serving engines:** vLLM and SGLang
 - **Accelerators to evaluate:** NVIDIA A100, H100, H200, B100, B200, B300, RTX 6000; AMD MI355X
-- **Initial token-budget assumptions:** 50,000 tokens per IMO problem; 100,000 tokens per Putnam problem
+- **Initial token-budget assumptions:** 50,000 tokens per IMO problem. PutnamBench has no fixed per-problem token budget (see below).
+- **First milestone:** PutnamBench (Lean 4) with DeepSeek Harness on GLM-5.3-Flash, served by vLLM on 8×H100 (EIDF Kubernetes). It is done when a graded run with `N = 100` at concurrency 1 has produced Phase-1-compatible result files, after a successful `N = 1` smoke run. SGLang, Isabelle, Coq and shell-platform recipes are designed for but not built in this milestone. The code is kept independent of serving engine and platform, so it can be extended to SGLang and to non-Kubernetes hosts such as vast.ai shell instances.
 
 These are experiment-planning assumptions, not measured token counts or guaranteed compatibility of every model/engine/hardware combination.
+
+## PutnamBench run protocol
+
+- **Language:** one of `lean4`, `isabelle`, `coq` per run. Only `lean4` is implemented in the first milestone; the other two are reserved until their verifiers exist.
+- **Problem selection:** problems in the chosen language sorted by problem ID (`putnam_1962_a1`, `putnam_1962_a2`, …); a run takes the first `N`. Because the languages cover different problems (Lean 672, Isabelle 640, Coq 412), the first `N` differ across languages. `N` is a run parameter (expected `N = 100`, not yet confirmed).
+- **Attempts:** pass@1, one agent session per problem, no retries.
+- **Task budget:** the benchmark runner enforces a per-task wall-clock cap (default 1 hour) and a per-task token cap, both run parameters. Harness context compaction is on, so the context window limits each request rather than the whole task. The context window is a run parameter (currently 1,048,576 tokens, matching vLLM `--max-model-len`). All three are recorded in the run metadata.
+- **No turn limit;** GLM thinking mode on, with reasoning tokens counted as output tokens.
+- **Prompt:** the PutnamBench problem file exactly as it is (including its docstring and any reference-answer comment), plus a fixed, versioned system prompt describing the tool and the submission format. No text from `informal/putnam.json` is added. Seeing the answer is a known property of formal benchmarks: the model only has to prove the answer, not find it.
+- **Final submission:** one fenced `lean` block containing the complete file, in the agent's last message. The grader checks that every theorem statement matches the original (after normalising whitespace); `*_solution` bodies, proofs and new helper lemmas may differ. Banned constructs (`sorry`, `admit`, new axioms, `native_decide`, …) are a versioned grader config. Answers are not checked against the reference (as in the PutnamBench protocol), but each solved answer-style task logs its submitted `*_solution` next to the reference for manual review.
+- **Lean tool timeout:** each `verify_lean` call has a configurable timeout (default 60 s). A timeout is returned to the agent as a tool error.
+- **Requested concurrency:** a run parameter (default 1). Both peak task concurrency (the operating point) and average task concurrency (used in cost and energy) are reported.
+- **Grading** is a separate pass after the run, on its own Verifier instance, and is excluded from task latency (unlike Phase 1, whose latency included the LLM judge).
+- **Infrastructure errors** (serving engine, harness or Verifier failures) mark a task `error`. The run can be resumed to re-run only those tasks, and the retry count is reported. Task success is always out of `N`.
+- **Sampling:** Phase 1 defaults (temperature 1.0, seed = 42 + task index, `top_p` unset), all configurable per model.
+- **Task success:** decided only by a grader outside the agent, from the agent's final submission alone. The grader takes the original, unmodified PutnamBench statement, inserts the agent's final proof (and `*_solution` definition where there is one), compiles it in the pinned Lean/Mathlib environment, and rejects `sorry`, `admit`, new axioms, or any change to the statement. A missing or unparsable final submission is not solved. The agent's `verify_lean` results are feedback only.
+- **Configuration:** one YAML run config per run; any field can be overridden on the CLI. The fully resolved config is saved with the results.
+- **Portability:** the benchmark runner only takes endpoint URLs and a serving-engine name. Platform-specific deployment recipes (EIDF Kubernetes, shell hosts such as vast.ai) are kept separately.
+- **Metrics:** the same agentic metrics as Phase 1 (TEASBench): task latency, TTFT, TPOT, tokens/s per user, achieved task concurrency, tokens/task, tool calls/task, task success, tasks/$ (buy and rent), tasks/kJ and decode token/joule. Per-request timing and tokens come from a recording proxy between the harness and the serving engine; serving-engine telemetry is extra data. TTFT is the mean over all model requests, and compaction requests count but are tagged. Output files keep Phase 1's file and field names, with new fields only added, never replacing existing ones; the energy estimates are new fields. Cost uses the TEASBench hardware catalog and formulas (ported, not a dependency); rent price is a run parameter. Values TEASBench lacks (e.g. idle draw, RTX 6000) are placeholders. Results go under `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`.
 
 ## Repository layout
 
