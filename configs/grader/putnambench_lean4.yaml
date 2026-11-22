@@ -1,0 +1,88 @@
+# Trusted PutnamBench Lean 4 Grader config. Changing anything here changes
+# which submissions are Solved: bump `version` with every change. The version
+# and this file's SHA-256 are recorded in every graded Run.
+version: putnambench-lean4-grader-v1
+
+# Pinned environment of the grading Verifier (Kimina), recorded with results.
+lean_environment: Lean v4.33.1 / Mathlib v4.33.1 (PutnamBench lean4/lean-toolchain)
+
+# Compile limit for one Final submission, sent to Kimina as its request timeout.
+compile_timeout_s: 600
+
+# Identifiers (or any dot-separated component of one, e.g. `Lean.addDecl`)
+# that reject a submission outright, with the reason recorded. Comments and
+# string literals are ignored.
+banned_tokens:
+  sorry: incomplete proof
+  admit: incomplete proof
+  sorryAx: incomplete proof
+  axiom: new axiom
+  native_decide: trusts compiled code instead of the kernel
+  ofReduceBool: trusts compiled code instead of the kernel
+  ofReduceNat: trusts compiled code instead of the kernel
+  implemented_by: replaces a definition's code with unchecked code
+  extern: replaces a definition's code with unchecked code
+  unsafe: unsafe code bypasses the kernel
+  opaque: opaque constants can hide unchecked implementations
+  # Metaprogramming that can add or change declarations without the kernel.
+  run_tac: metaprogramming can bypass the kernel
+  run_cmd: metaprogramming can bypass the kernel
+  run_elab: metaprogramming can bypass the kernel
+  run_meta: metaprogramming can bypass the kernel
+  by_elab: metaprogramming can bypass the kernel
+  elab: metaprogramming can bypass the kernel
+  elab_rules: metaprogramming can bypass the kernel
+  modifyEnv: metaprogramming can bypass the kernel
+  setEnv: metaprogramming can bypass the kernel
+  addDecl: metaprogramming can bypass the kernel
+  addDeclCore: metaprogramming can bypass the kernel
+  addDeclWithoutChecking: metaprogramming can bypass the kernel
+  addAndCompile: metaprogramming can bypass the kernel
+  "#eval": metaprogramming can bypass the kernel
+  "#exit": stops checking the rest of the file
+  # Commands that can change how the original statement elaborates
+  # (new instances, notation, parsers, implicit variables, namespaces).
+  instance: may change instances used by the statement
+  class: may change instances used by the statement
+  attribute: may change instances or reducibility used by the statement
+  notation: may change how the statement parses
+  infix: may change how the statement parses
+  infixl: may change how the statement parses
+  infixr: may change how the statement parses
+  prefix: may change how the statement parses
+  postfix: may change how the statement parses
+  macro: may change how the statement parses
+  macro_rules: may change how the statement parses
+  syntax: may change how the statement parses
+  declare_syntax_cat: may change how the statement parses
+  variable: may add hypotheses to the statement
+  namespace: may change the theorem's name or name resolution
+  section: may change the statement's scope
+  export: may change name resolution in the statement
+  local: may change the statement's scope
+  scoped: may change the statement's scope
+  initialize: runs code while checking the file
+  builtin_initialize: runs code while checking the file
+
+# Options allowed in `set_option` (top level or `... in`); fnmatch patterns.
+# Everything else (e.g. autoImplicit, debug.skipKernelTC) is rejected.
+allowed_set_options:
+  - maxHeartbeats
+  - maxRecDepth
+  - synthInstance.maxHeartbeats
+  - synthInstance.maxSize
+  - linter.*
+  - pp.*
+
+# Attributes allowed in `@[...]` on the agent's own declarations.
+allowed_attributes:
+  - simp
+  - reducible
+  - irreducible
+  - inline
+
+# Axioms the theorem may depend on (checked with `#print axioms`).
+allowed_axioms:
+  - propext
+  - Classical.choice
+  - Quot.sound

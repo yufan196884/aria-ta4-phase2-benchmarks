@@ -27,7 +27,7 @@ These are experiment-planning assumptions, not measured token counts or guarante
 - **Grading** is a separate pass after the run, on its own Verifier instance, and is excluded from task latency (unlike Phase 1, whose latency included the LLM judge).
 - **Infrastructure errors** (serving engine, harness or Verifier failures) mark a task `error`. The run can be resumed to re-run only those tasks, and the retry count is reported. Task success is always out of `N`.
 - **Sampling:** Phase 1 defaults (temperature 1.0, seed = 42 + task index, `top_p` unset), all configurable per model (`temperature`, `top_p`, `seed_base`). The Harness cannot set these itself, so the runner's local recording proxy adds them to every model request.
-- **Task success:** decided only by a grader outside the agent, from the agent's final submission alone. The grader takes the original, unmodified PutnamBench statement, inserts the agent's final proof (and `*_solution` definition where there is one), compiles it in the pinned Lean/Mathlib environment, and rejects `sorry`, `admit`, new axioms, or any change to the statement. A missing or unparsable final submission is not solved. The agent's `verify_lean` results are feedback only.
+- **Task success:** decided only by the Grader outside the agent, from the agent's final submission alone. The Grader checks that the submission keeps the original, unmodified PutnamBench statement (and the commands it depends on), compiles it in the pinned Lean/Mathlib environment, and rejects `sorry`, `admit`, new axioms (checked with `#print axioms`), banned constructs, or any change to the statement. A missing or unparsable final submission is not solved. The agent's `verify_lean` results are feedback only. See [docs/grader.md](docs/grader.md).
 - **Configuration:** one YAML run config per run; any field can be overridden on the CLI. The fully resolved config is saved with the results.
 - **Portability:** the benchmark runner only takes endpoint URLs and a serving-engine name. Platform-specific deployment recipes (EIDF Kubernetes, shell hosts such as vast.ai) are kept separately.
 - **Metrics:** the same agentic metrics as Phase 1 (TEASBench): task latency, TTFT, TPOT, tokens/s per user, achieved task concurrency, tokens/task, tool calls/task, task success, tasks/$ (buy and rent), tasks/kJ and decode token/joule. Per-request timing and tokens come from a recording proxy between the harness and the serving engine; serving-engine telemetry is extra data. TTFT is the mean over all model requests, and compaction requests count but are tagged. Output files keep Phase 1's file and field names, with new fields only added, never replacing existing ones; the energy estimates are new fields. Cost uses the TEASBench hardware catalog and formulas (ported, not a dependency); rent price is a run parameter. Values TEASBench lacks (e.g. idle draw, RTX 6000) are placeholders. Results go under `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`.
@@ -52,7 +52,7 @@ PutnamBench is included as a **Git submodule** at `third_party/PutnamBench`, pin
 git submodule update --init --recursive
 ```
 
-Lean theorem sources are in `third_party/PutnamBench/lean4/src/`; the informal problem metadata is in `third_party/PutnamBench/informal/putnam.json`. This submodule only provides the upstream dataset; the official dataset loader, trusted grading, and full benchmark execution are still TODO. See [docs/putnambench_dependency.md](docs/putnambench_dependency.md) for version pinning, EIDF setup, and safe updates.
+Lean theorem sources are in `third_party/PutnamBench/lean4/src/`; the informal problem metadata is in `third_party/PutnamBench/informal/putnam.json`. This submodule only provides the upstream dataset; the runner selects Problems from it and the Grader checks submissions against it. See [docs/putnambench_dependency.md](docs/putnambench_dependency.md) for version pinning, EIDF setup, and safe updates.
 
 ## First steps
 
@@ -67,7 +67,7 @@ This repository is **not** a fork: the main repository does not yet exist. See `
 
 ## Status
 
-Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. A local recording proxy writes one Phase-1-format `detailed-results` row per model request (Task, request kind, timestamps, engine-reported tokens). GPU serving deployment, official PutnamBench grading, and the aggregated metrics files are not yet implemented.
+Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`configs/runs/putnambench_lean4.yaml`, CLI-overridable) drives a Lean 4 Run through DeepSeek Harness over the first N Problems. A local recording proxy writes one Phase-1-format `detailed-results` row per model request (Task, request kind, timestamps, engine-reported tokens). A separate Grader pass (`python -m aria_ta4_phase2.runners.grade_putnambench <run_dir> --verifier-url …`) decides Solved for each Task on its own Verifier instance; see [docs/grader.md](docs/grader.md). GPU serving deployment and the aggregated metrics files are not yet implemented.
 
 ## Lean 4 proof verification (PutnamBench)
 
@@ -75,4 +75,4 @@ The PutnamBench runner uses a separate CPU-based Kimina Lean verification servic
 
 ## Running PutnamBench with DeepSeek Harness
 
-The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Formal proof grading and the aggregated throughput metrics are **not yet implemented**.
+The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Grade the finished Run with the [Grader](docs/grader.md). The aggregated throughput metrics are **not yet implemented**.
