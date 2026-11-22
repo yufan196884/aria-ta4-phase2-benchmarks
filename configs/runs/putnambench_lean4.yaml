@@ -18,6 +18,10 @@ cpu_type: null             # serving host CPU model
 num_cpus: null             # serving host CPU count
 # Rent price in USD per accelerator-hour (rent tasks/$). null = rent cost not computed.
 rent_usd_per_gpu_hour: null
+# Serving-engine telemetry: extra data only (the Phase 1 metrics come from the
+# recording proxy). Raw Prometheus snapshots are saved before and after the Run.
+engine_metrics_url: null   # e.g. http://localhost:8000/metrics; null = no snapshots
+engine_metrics_interval_s: null  # also snapshot every N seconds; null = before/after only
 context_window: 1048576    # matches vLLM --max-model-len
 max_output_tokens_per_request: 8192
 results_root: results
