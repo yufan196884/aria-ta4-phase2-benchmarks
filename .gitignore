@@ -41,3 +41,12 @@ results/*
 .idea/
 .DS_Store
 Thumbs.db
+
+
+# yaml files
+*.yaml
+
+# coding agents
+.agents/
+.claude/
+skills-lock.json
