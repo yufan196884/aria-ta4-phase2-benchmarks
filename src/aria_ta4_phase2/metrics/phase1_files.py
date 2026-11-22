@@ -12,7 +12,8 @@ The recording proxy writes ``detailed-results_`` during the Run; this module
 writes the other three from it, ``tasks.jsonl`` (with the Grader's verdicts),
 ``run_summary.json`` and the Verifier-call log. Phase 1 fields keep their
 names and meaning; Putnam-specific values are only added (new keys, and a
-``putnambench`` section in ``metadata_`` and ``metrics_``).
+``putnambench`` section in ``metadata_`` and ``metrics_``, and the ``cost`` and
+``energy`` sections in ``metrics_``).
 
 The Grader calls :func:`write_phase1_files` after every pass. To rewrite the
 files of an already graded Run (e.g. after a metrics fix)::
@@ -186,6 +187,7 @@ def write_phase1_files(run_dir: Path) -> dict[str, Path]:
         wall_time_s=float(_read_json(summary_path)["wall_time_s"]),
         eval_judge=eval_judge, hardware=hardware_section(config),
         verifier_calls=verifier_calls, requested_concurrency=config["concurrency"],
+        rent_usd_per_gpu_hour=config.get("rent_usd_per_gpu_hour"),
     )
     suffix = file_suffix(run_meta)
     metadata = build_phase1_metadata(run_meta, metrics, suffix, eval_judge)

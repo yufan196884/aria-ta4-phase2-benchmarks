@@ -142,7 +142,7 @@ Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<e
 
 The runner itself does not check the theorem statement: an agent can change it in its `verify_lean` calls, and even `no_reported_errors` from Kimina does **not** establish an official solve. Only the separate [Grader](grader.md) decides Solved, against the original statement on its own Verifier instance.
 
-The Grader pass writes the Run-level Phase 1 metrics files (TTFT, TPOT, tokens/s, latency, tokens and tool calls per Task, task success, Verifier-call latency; see [docs/metrics.md](metrics.md)). Cost, energy and GPU utilization are **not** currently produced.
+The Grader pass writes the Run-level Phase 1 metrics files (TTFT, TPOT, tokens/s, latency, tokens and tool calls per Task, task success, Verifier-call latency; see [docs/metrics.md](metrics.md)). They also carry cost (tasks/$, buy and rent) and energy estimates; GPU utilization is **not** currently produced.
 
 ## Source references
 
