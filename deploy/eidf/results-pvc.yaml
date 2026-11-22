@@ -1,0 +1,23 @@
+# =============================================================================
+# Persistent storage for Run directories (EIDF)
+#
+# The runner and Grader Jobs mount this at /results (the run config's
+# results_root). Create it once; it outlives the Jobs. Copy results out with
+# results-shell.yaml (see deploy/eidf/README.md).
+#
+# 100Gi is plenty for many Runs: a Run directory holds JSONL records, session
+# traces and Prometheus snapshots, not model weights. The namespace's default
+# storage class is used; set storageClassName if the namespace has none.
+# =============================================================================
+
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: aria-results-pvc
+  namespace: eidf230ns
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 100Gi

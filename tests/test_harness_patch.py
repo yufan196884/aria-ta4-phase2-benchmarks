@@ -7,7 +7,7 @@ import yaml
 from aria_ta4_phase2.runners.run_config import resolve_config
 from aria_ta4_phase2.runners.run_putnambench import harness_environment
 
-PATCH = Path(__file__).resolve().parents[1] / "configs/deepseek_harness/eidf.patch.yml"
+PATCH = Path(__file__).resolve().parents[1] / "configs/deepseek_harness/glm_openai.patch.yml"
 
 
 class _Loader(yaml.SafeLoader):
@@ -44,7 +44,7 @@ class HarnessPatchTests(unittest.TestCase):
             self.assertIn("ARIA_COMPACTION_", compaction["config"][key]["js"])
 
     def test_thinking_on_with_preserved_reasoning(self):
-        provider = row(self.rows, "llm-pi-ai")["config"]["providers"]["eidf-glm"]
+        provider = row(self.rows, "llm-pi-ai")["config"]["providers"]["glm-openai"]
         model = provider["models"][0]
         self.assertEqual(set(model["reasoningEfforts"]), {"off", "high"})
         self.assertIn("LLM_CONTEXT_WINDOW", model["contextWindow"]["js"])

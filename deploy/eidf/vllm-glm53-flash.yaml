@@ -1,0 +1,169 @@
+# =============================================================================
+# GLM-5.3-Flash vLLM server on EIDF (text / PutnamBench / tool calling)
+#
+# Namespace:         eidf230ns
+# Local weights:     /llm-cache-pvc/models/zai-org/GLM-5.3-Flash
+# Image:             vllm/vllm-openai:nightly (must include GLM5Next support)
+# Hardware:          8 x NVIDIA H100 80GB on ONE node; tensor parallel = 8
+# Max context:       1,048,576 tokens (--max-model-len 1048576), subject to
+#                    vLLM reserving enough KV cache at startup. The run
+#                    config's context_window must match it.
+# Service:           vllm-glm53-flash
+# Internal API:      http://vllm-glm53-flash:18083/v1
+# Chat completions:  http://vllm-glm53-flash:18083/v1/chat/completions
+# Served model:      glm-5.3-flash
+# Prometheus metrics: http://vllm-glm53-flash:18083/metrics (engine_metrics_url)
+#
+# IMPORTANT: This checkpoint contains ~306 GiB of native FP8 weights.
+# It does NOT fit on one H100. 4xH100 is also too tight in practice.
+#
+# Runbook: deploy/eidf/README.md
+#
+# This is a Kubernetes Job like the existing GPT-OSS server, not a Deployment.
+# The Job remains active while vLLM is serving. Kubernetes/Kueue must admit
+# all eight H100s on the same node. In production, pin a validated image digest
+# instead of relying on a mutable nightly tag.
+# =============================================================================
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-glm53-flash
+  namespace: eidf230ns
+spec:
+  type: ClusterIP
+  # Do not set clusterIP: Kubernetes allocates it.
+  selector:
+    app: vllm-glm53-flash
+  ports:
+    - name: http
+      protocol: TCP
+      port: 18083
+      targetPort: 18083
+
+---
+
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: vllm-glm53-flash-
+  namespace: eidf230ns
+  annotations:
+    kueue.x-k8s.io/wait-for-pods-ready: '{"timeoutSeconds":7200}'
+  labels:
+    app: vllm-glm53-flash
+    kueue.x-k8s.io/queue-name: eidf230ns-user-queue
+spec:
+  completions: 1
+  parallelism: 1
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: vllm-glm53-flash
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3
+
+      containers:
+        - name: vllm-glm53-flash
+          # Requires native GLM5Next and compatible FlashInfer sparse-MLA support.
+          image: vllm/vllm-openai:nightly
+          imagePullPolicy: Always
+
+          # Explicit command avoids relying on the image's default entrypoint.
+          command:
+            - vllm
+            - serve
+            - /llm-cache-pvc/models/zai-org/GLM-5.3-Flash
+          args:
+            - --served-model-name
+            - glm-5.3-flash
+            - --host
+            - 0.0.0.0
+            - --port
+            - "18083"
+
+            # Native chat-template / reasoning / tool-call handling.
+            - --tokenizer-mode
+            - glm5_next
+            - --reasoning-parser
+            - glm47
+            - --tool-call-parser
+            - glm47
+            - --enable-auto-tool-choice
+
+            # 8 GPUs in the same pod and node. The FP8 checkpoint is detected
+            # from model metadata; don't force BF16 or extra quantization.
+            - --tensor-parallel-size
+            - "8"
+            - --dtype
+            - auto
+            - --gpu-memory-utilization
+            - "0.90"
+
+            # 1,048,576-token context, the Run's context_window. If vLLM
+            # cannot reserve enough KV cache at startup, lower this AND set
+            # context_window in the run config to the same value (the
+            # engine telemetry records the engine-reported max model len).
+            - --max-model-len
+            - "1048576"
+            # At most 16 sequences are decoded at once; keep the Run's
+            # requested concurrency <= 16 or extra requests queue in vLLM.
+            - --max-num-seqs
+            - "16"
+            - --max-num-batched-tokens
+            - "8192"
+            - --enable-chunked-prefill
+            - --enable-prefix-caching
+
+            # vLLM recipe recommends disabling FlashInfer auto-tuning for this
+            # model. H100/Hopper: leave KV cache at default (not FP8).
+            - --disable-flashinfer-autotune
+
+            # Serving PutnamBench text/Lean tasks only; avoids multimodal
+            # profiling/reservations. Remove if you need images/videos.
+            - --limit-mm-per-prompt
+            - '{"image":0,"video":0}'
+
+          env:
+            - name: TOKENIZERS_PARALLELISM
+              value: "false"
+            - name: VLLM_ENGINE_READY_TIMEOUT_S
+              value: "3600"
+            - name: VLLM_USE_RUST_FRONTEND
+              value: "1"
+            - name: VLLM_CACHE_ROOT
+              value: /llm-cache-pvc/vllm-cache
+            - name: HF_HOME
+              value: /llm-cache-pvc/huggingface
+
+          ports:
+            - name: http
+              containerPort: 18083
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: "32"
+              memory: 256Gi
+            limits:
+              cpu: "32"
+              memory: 256Gi
+              nvidia.com/gpu: 8
+
+          volumeMounts:
+            - name: llm-cache
+              mountPath: /llm-cache-pvc
+            - name: dshm
+              mountPath: /dev/shm
+
+      volumes:
+        - name: llm-cache
+          persistentVolumeClaim:
+            claimName: llm-cache-pvc
+        - name: dshm
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Gi
