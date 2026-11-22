@@ -6,7 +6,7 @@ This integration retains the three-part EIDF architecture:
 2. **CPU Lean service**: Kimina 4.33.1 `/verify` endpoint.
 3. **CPU benchmark Job**: Python runner launches a reusable DeepSeek Harness SDK runtime. Its single Lean MCP tool runs as a local stdio subprocess, forwarding code to Kimina over HTTP.
 
-**Current scope:** the runner loads the official PutnamBench Lean 4 Problems from the pinned submodule and runs one Task per Problem, but it does **not** grade final submissions or collect GPU tokens/s, TTFT or TPOT. It records each Task's final response, finish status and wall time. Successful Lean compilation in a `verify_lean` call is **not** a solve.
+**Current scope:** the runner loads the official PutnamBench Lean 4 Problems from the pinned submodule and runs one Task per Problem, but it does **not** grade final submissions or collect GPU tokens/s, TTFT or TPOT. It records each Task's status, start and end timestamps, final response, finish reason and wall time. Successful Lean compilation in a `verify_lean` call is **not** a solve.
 
 ## Install
 
@@ -28,6 +28,20 @@ A Run is described by one YAML run config, e.g. [`configs/runs/putnambench_lean4
 The runner only takes endpoint URLs and a serving-engine name. It never calls Kubernetes or relies on cluster DNS; use port forwards or the host's addresses. It passes the endpoints and agent settings to the harness patch through environment variables (`LLM_BASE_URL`, which is the sampling proxy, `LLM_MODEL_ID`, `LLM_CONTEXT_WINDOW`, `LEAN_SERVER_URL`, `LEAN_TOOL_TIMEOUT_S`, `ARIA_PRESERVE_THINKING`, `ARIA_COMPACTION_*`). Set `ARIA_PYTHON_BIN` only if the MCP Lean tool must use a different interpreter (default: the runner's).
 
 Only `lean4` is implemented. `isabelle` and `coq` are accepted as Language values but fail immediately with a "not implemented" error. Only requested concurrency 1 is implemented.
+
+### Task budget and Task status
+
+`wall_clock_cap_s` (default `3600`) is the per-Task wall-clock cap. The clock starts when the Task's agent session starts, not while the Task waits for a concurrency slot or for the Harness runtime to start. It includes model time, tool wait (Verifier calls) and compaction, and excludes grading. When the cap is hit, the runner stops the session at once: the SDK has no per-session cancel, so it closes the Harness runtime (its subprocess and MCP tool) and starts a fresh one for the next Task. The agent gets no extra "submit now" turn, so the Task is not Solved. The cap is saved in `metadata.json` under `config` and `agent_settings.task_budget`. The token cap is not implemented yet.
+
+Every Task ends with exactly one `status`:
+
+| Status | Meaning |
+|---|---|
+| `completed` | The agent finished on its own. Only these Tasks have a final submission for the Grader. |
+| `wall_clock_exhausted` | The wall-clock cap stopped the Task. |
+| `error` | An infrastructure failure, not a model failure: an exception from the Harness (crash, runtime that will not start, transport error) or a session the Harness ended with finish reason `error` (e.g. the serving engine kept returning 5xx, or the Verifier was unreachable). `error_type` and `error` hold the exception type and message (`HarnessFinishError` and the Harness diagnostic for a finish reason `error`). After an error the runtime is restarted for the next Task. |
+
+A model request still in flight when its Task was stopped is counted, if it completes at all, toward the stopped Task's usage, never toward the next Task's.
 
 ### Agent settings
 
@@ -68,8 +82,8 @@ The Problem selection is the first `n` of the 672 Lean 4 Problems sorted by prob
 Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`. The runner refuses to overwrite an existing Run directory. Outputs:
 
 - `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
-- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`error`, final response, finish reason, wall time, engine-reported token usage; `solved` is null until grading)
-- `run_summary.json`: Task count and Run wall time
+- `tasks.jsonl`: one record per Task (problem ID, seed, status `completed`/`wall_clock_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until grading)
+- `run_summary.json`: Task count, count per status and Run wall time
 - `workspace/`, `dsh-home/sessions/`: the harness workdir and durable agent session traces
 
 ## Plugin profile

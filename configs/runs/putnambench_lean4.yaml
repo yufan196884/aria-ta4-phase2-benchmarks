@@ -16,6 +16,9 @@ max_output_tokens_per_request: 8192
 results_root: results
 putnambench_root: third_party/PutnamBench
 harness_patch: configs/deepseek_harness/eidf.patch.yml
+# Task budget. The clock starts with the Task's agent session; at the cap the
+# Task stops at once (status wall_clock_exhausted, no extra submit turn).
+wall_clock_cap_s: 3600
 # Agent settings (all recorded in metadata.json). Sampling defaults follow
 # Phase 1; set them per model, since models recommend different values.
 verify_lean_timeout_s: 60  # a timeout is returned to the agent as a tool error

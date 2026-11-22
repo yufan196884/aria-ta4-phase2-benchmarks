@@ -11,7 +11,7 @@ is NOT done here.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -23,6 +23,7 @@ import time
 from typing import Any
 
 from aria_ta4_phase2.agents import deepseek_harness_agent as harness_agent
+from aria_ta4_phase2.runners import task_budget
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
 )
@@ -62,6 +63,13 @@ def sha256_file(path: Path) -> str:
 def agent_settings(config: RunConfig) -> dict[str, Any]:
     """Agent-side settings derived from the run config, recorded in the Run metadata."""
     return {
+        "task_budget": {
+            "wall_clock_cap_s": config.wall_clock_cap_s,
+            "clock": "starts with the Task's agent session (not while queued); includes model time, "
+                     "tool wait and compaction; excludes grading",
+            "on_wall_clock_cap": "session stopped at once, no extra submit turn; status wall_clock_exhausted",
+            "token_cap": None,
+        },
         "verify_lean": {
             "timeout_s": config.verify_lean_timeout_s,
             "on_timeout": "tool_error returned to the agent; the Task continues",
@@ -162,11 +170,12 @@ def run(config: RunConfig) -> Path:
     start = time.perf_counter()
     with SamplingProxy(config.llm_base_url) as proxy:
         os.environ.update(harness_environment(config, proxy.base_url))
-        _run_tasks(config, problems, run_dir, workspace, proxy)
+        status_counts = _run_tasks(config, problems, run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start
     (run_dir / "run_summary.json").write_text(json.dumps({
         "tasks": len(problems),
+        "status_counts": status_counts,
         "wall_time_s": elapsed,
         "note": "Not graded; task success is decided by a separate Grader pass.",
     }, indent=2) + "\n", encoding="utf-8")
@@ -174,7 +183,9 @@ def run(config: RunConfig) -> Path:
 
 
 def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, workspace: Path,
-               proxy: SamplingProxy) -> None:
+               proxy: SamplingProxy) -> dict[str, int]:
+    """Run every Task in order, one record each; returns the count of each Task status."""
+    counts = {status: 0 for status in task_budget.TASK_STATUSES}
     with harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
         workspace=workspace, dsh_home=run_dir / "dsh-home",
@@ -192,19 +203,50 @@ def _run_tasks(config: RunConfig, problems: list[Problem], run_dir: Path, worksp
                 "seed": config.task_seed(index),
             }
             proxy.begin_task(Sampling(config.temperature, config.top_p, config.task_seed(index)))
-            tic = time.perf_counter()
-            try:
-                result = agent.solve(problem.problem_id, message)
-                record.update(asdict(result))
-                record["status"] = "completed"
-            except Exception as exc:  # infrastructure failure: Task is `error`
-                record.update(status="error", error_type=type(exc).__name__, error=str(exc)[:2000])
-            record["wall_time_s"] = time.perf_counter() - tic
+            outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s)
+            record.update(outcome.record_fields())
+            if outcome.result is not None:
+                record.update(asdict(outcome.result))
             record["usage"] = asdict(proxy.end_task())
             record["solved"] = None  # decided later by the Grader
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
-            print(f"[{index + 1}/{len(problems)}] {problem.problem_id}: {record['status']}", flush=True)
+            counts[outcome.status] += 1
+            print(f"[{index + 1}/{len(problems)}] {problem.problem_id}: {outcome.status}", flush=True)
+    return counts
+
+
+def _run_task(agent: Any, problem_id: str, message: str,
+              wall_clock_cap_s: float) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
+    # Starting (or restarting) the runtime is not part of the Task's session, so not of its clock.
+    try:
+        agent.start()
+    except Exception as exc:
+        return task_budget.error_outcome(exc, datetime.now(timezone.utc), time.perf_counter())
+    outcome = task_budget.run_with_wall_clock_cap(
+        lambda: agent.solve(problem_id, message), agent.abort, wall_clock_cap_s,
+    )
+    outcome = classify_harness_finish(outcome)
+    if outcome.status == task_budget.ERROR:
+        # The runtime may be broken: drop it so the next Task starts on a fresh one
+        # (at the cap, run_with_wall_clock_cap has already aborted it).
+        try:
+            agent.abort()
+        except Exception:
+            pass
+    return outcome
+
+
+def classify_harness_finish(
+    outcome: task_budget.TaskOutcome[harness_agent.HarnessTaskResult],
+) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
+    """A session the Harness ended with finish reason ``error`` (e.g. the model
+    endpoint kept failing) is an infrastructure failure, not an agent outcome."""
+    result = outcome.result
+    if outcome.status != task_budget.COMPLETED or result is None or result.finish_reason != "error":
+        return outcome
+    return replace(outcome, status=task_budget.ERROR, error_type="HarnessFinishError",
+                   error=result.final_response[:2000] or "Harness ended the session with finish reason 'error'")
 
 
 def main(argv: list[str] | None = None) -> None:

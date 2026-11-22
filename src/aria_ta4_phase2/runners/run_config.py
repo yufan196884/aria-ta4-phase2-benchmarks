@@ -42,6 +42,8 @@ class RunConfig:
     results_root: str = _field("Root directory for Run directories", "results")
     putnambench_root: str = _field("PutnamBench checkout", "third_party/PutnamBench")
     harness_patch: str = _field("DeepSeek Harness profile patch", "configs/deepseek_harness/eidf.patch.yml")
+    # Task budget.
+    wall_clock_cap_s: float = _field("Per-Task wall-clock cap in seconds; the Task stops when it is hit", 3600.0)
     # Agent settings. Sampling defaults follow Phase 1; set per model in its run config.
     verify_lean_timeout_s: float = _field("Timeout of one verify_lean call; a timeout is a tool error", 60.0)
     temperature: float = _field("Sampling temperature", 1.0)
@@ -59,6 +61,8 @@ class RunConfig:
                      "max_output_tokens_per_request"):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be positive")
+        if self.wall_clock_cap_s <= 0:
+            raise ValueError("wall_clock_cap_s must be positive")
         if self.verify_lean_timeout_s <= 0:
             raise ValueError("verify_lean_timeout_s must be positive")
         if self.temperature < 0:
