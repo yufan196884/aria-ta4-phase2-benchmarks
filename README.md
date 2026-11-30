@@ -1,6 +1,5 @@
-# ARIA TA4 Phase 2 — Personal Benchmarking Work
+# ARIA TA4 Phase 2 — PutnamBench and Math
 
-Personal development repository for the next phase of ARIA TA4 / TEASBench benchmarking. It is deliberately independent of the future project-wide repository and is designed to be integrated later.
 
 ## Planned scope
 
