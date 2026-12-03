@@ -24,7 +24,7 @@ rent_usd_per_gpu_hour: null
 engine_metrics_url: http://vllm-glm53-flash:18083/metrics
 engine_metrics_interval_s: 60
 context_window: 1048576    # must equal vLLM --max-model-len
-max_output_tokens_per_request: 8192
+max_output_tokens_per_request: 262144
 results_root: /results     # aria-results-pvc mount
 putnambench_root: third_party/PutnamBench
 harness_patch: configs/deepseek_harness/glm_openai.patch.yml
