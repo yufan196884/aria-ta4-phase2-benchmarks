@@ -94,6 +94,7 @@ spec:
               readOnly: true
             - name: results
               mountPath: /results
+              subPath: aria-ta4-phase2-benchmarks/results
             - name: work
               mountPath: /work
       volumes:
@@ -102,6 +103,6 @@ spec:
             name: aria-run-config
         - name: results
           persistentVolumeClaim:
-            claimName: aria-results-pvc
+            claimName: llm-cache-pvc
         - name: work
           emptyDir: {}

@@ -45,7 +45,8 @@ spec:
           volumeMounts:
             - name: results
               mountPath: /results
+              subPath: aria-ta4-phase2-benchmarks/results
       volumes:
         - name: results
           persistentVolumeClaim:
-            claimName: aria-results-pvc
+            claimName: llm-cache-pvc

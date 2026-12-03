@@ -74,13 +74,12 @@ spec:
               cpu: "2"
               memory: 4Gi
           volumeMounts:
-            - name: results
-              mountPath: /results
+z
             - name: work
               mountPath: /work
       volumes:
         - name: results
           persistentVolumeClaim:
-            claimName: aria-results-pvc
+            claimName: llm-cache-pvc
         - name: work
           emptyDir: {}
