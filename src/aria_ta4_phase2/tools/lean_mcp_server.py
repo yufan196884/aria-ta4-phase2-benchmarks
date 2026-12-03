@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError
 from aria_ta4_phase2.tools.verifier_artifacts import begin_call, finish_call
+from aria_ta4_phase2.tools.task_workspace import WorkspaceFiles
 
 MAX_CODE_CHARS = int(os.getenv("LEAN_TOOL_MAX_CODE_CHARS", "100000"))
 DEFAULT_TIMEOUT_S = 120.0
@@ -110,7 +111,55 @@ def verify_lean_code(code: str, client: KiminaLeanClient | None = None,
                   "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
     if record is not None:
         finish_call(log, record, result, raw, time.perf_counter() - tic)
+    if record is not None:
+        result = {**result, "call_id": call_id, "code_sha256": record["code_sha256"]}
     return result
+
+
+def register_file_tools(server: Any, files: WorkspaceFiles, call_log: str,
+                        client: KiminaLeanClient | None = None) -> None:
+    """Register only workspace-scoped tools; verification uses an immutable string snapshot."""
+    def action(fn, *args):
+        try:
+            value = fn(*args)
+            return {"status": "ok", **(value if isinstance(value, dict) else
+                                      {"files": value} if isinstance(value, list) else {})}
+        except (OSError, ValueError) as exc:
+            return {"status": "invalid_input", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
+
+    @server.tool()
+    def list_files() -> dict:
+        """List the two editable Lean files with byte and line counts."""
+        return action(files.list_files)
+
+    @server.tool()
+    def read_file(path: str, start_line: int = 1, end_line: int | None = None) -> dict:
+        """Read a bounded inclusive 1-based line range; use smaller ranges for large files."""
+        return action(files.read_lines, path, start_line, end_line)
+
+    @server.tool()
+    def write_file(path: str, content: str) -> dict:
+        """Atomically replace solution.lean or scratch.lean with UTF-8 content."""
+        return action(files.write, path, content)
+
+    @server.tool()
+    def replace_text(path: str, old_text: str, new_text: str) -> dict:
+        """Replace exactly one occurrence of old_text, rejecting zero or multiple matches."""
+        return action(files.replace, path, old_text, new_text)
+
+    @server.tool()
+    def insert_lines(path: str, line: int, content: str) -> dict:
+        """Insert before the 1-based line; line count + 1 appends."""
+        return action(files.insert, path, line, content)
+
+    @server.tool()
+    def verify_file(path: str = "solution.lean") -> dict:
+        """Compile and archive an exact snapshot of the file; diagnostic feedback only."""
+        try:
+            code = files.read(path)
+        except (OSError, ValueError) as exc:
+            return {"status": "invalid_input", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
+        return verify_lean_code(code, client=client, call_log=call_log)
 
 
 def main() -> None:
@@ -127,6 +176,13 @@ def main() -> None:
         compilation response is only feedback, never an official benchmark grade.
         """
         return verify_lean_code(code, call_log=verifier_call_log())
+
+    if os.getenv("ARIA_AGENT_MODE") == "file-edit-v1":
+        workspace = os.environ["ARIA_TASK_WORKSPACE"]
+        log = verifier_call_log()
+        if not workspace or not log:
+            raise ValueError("File tools require an attempt workspace and verifier log")
+        register_file_tools(server, WorkspaceFiles(Path(workspace)), log)
 
     server.run(transport="stdio")
 

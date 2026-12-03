@@ -21,7 +21,7 @@ class HarnessTaskResult:
 
 
 class DeepSeekHarnessAgent:
-    """Reuse one SDK runtime for multiple independent, persisted task sessions."""
+    """SDK runtime scoped to one task attempt by the benchmark runner."""
 
     def __init__(
         self,
@@ -96,6 +96,8 @@ class DeepSeekHarnessAgent:
             raise RuntimeError("Agent runtime is not running: use it as a context manager or call start()")
         # Every task gets a distinct session. Callers must ensure unique IDs.
         session_id = "aria-putnam-" + task_id
+        if self.env.get("ARIA_ATTEMPT_ID"):
+            session_id += "-" + self.env["ARIA_ATTEMPT_ID"]
         result = runtime.run(prompt, session_id=session_id)
         raw_reason = getattr(result, "finish_reason", None)
         reason = str(raw_reason) if raw_reason is not None else "unknown"

@@ -55,6 +55,7 @@ class RunConfig:
     results_root: str = _field("Root directory for Run directories", "results")
     putnambench_root: str = _field("PutnamBench checkout", "third_party/PutnamBench")
     harness_patch: str = _field("DeepSeek Harness profile patch", "configs/deepseek_harness/glm_openai.patch.yml")
+    agent_mode: str = _field("Agent protocol: full-source-v1 or file-edit-v1", "full-source-v1")
     # Task budget.
     wall_clock_cap_s: float = _field("Per-Task wall-clock cap in seconds; the Task stops when it is hit", 3600.0)
     token_cap: Optional[int] = _field(
@@ -73,6 +74,8 @@ class RunConfig:
 
     def validate(self) -> None:
         check_language(self.language)
+        if self.agent_mode not in ("full-source-v1", "file-edit-v1"):
+            raise ValueError("agent_mode must be full-source-v1 or file-edit-v1")
         for name in ("n", "accelerator_count", "concurrency", "context_window",
                      "max_output_tokens_per_request"):
             if getattr(self, name) < 1:

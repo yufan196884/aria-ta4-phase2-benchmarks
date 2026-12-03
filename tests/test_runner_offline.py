@@ -152,6 +152,32 @@ class RunTestCase(unittest.TestCase):
 
 
 class OfflineRunTests(RunTestCase):
+    def test_file_mode_persists_submission_and_archives_failed_attempt(self):
+        from aria_ta4_phase2.runners import resume_putnambench
+        from aria_ta4_phase2.tools.task_workspace import WorkspaceFiles
+
+        def solve(agent, task_id, prompt):
+            self.assertIn("mcp__lean__verify_file", prompt)
+            files = WorkspaceFiles(Path(agent.env["ARIA_TASK_WORKSPACE"]))
+            files.replace("solution.lean", "sorry", "trivial")
+            if task_id in FakeAgent.engine_down:
+                raise ConnectionError("engine down")
+            return HarnessTaskResult(task_id, "SUBMIT", "completed", task_id, 1)
+
+        with mock.patch.object(FakeAgent, "solve", solve):
+            run_dir = run_putnambench.run(replace(self.config, agent_mode="file-edit-v1", concurrency=2))
+            before = self.read_records(run_dir)
+            self.assertEqual(before[0]["status"], "completed")
+            self.assertEqual((run_dir / before[0]["submission_path"]).read_text(), before[0]["submitted_source"])
+            self.assertNotIn("submission_path", before[2])
+            FakeAgent.engine_down.clear()
+            resume_putnambench.resume(run_dir)
+            after = self.read_records(run_dir)
+            self.assertEqual(before[:2], after[:2])
+            self.assertNotEqual(before[2]["attempt_id"], after[2]["attempt_id"])
+            self.assertTrue((run_dir / "superseded/resume-1" / before[2]["workspace"] / "solution.lean").is_file())
+            self.assertEqual(after[2]["status"], "completed")
+
     def test_run_writes_metadata_and_task_records(self):
         run_dir = run_putnambench.run(self.config)
         self.assertEqual(run_dir.parent.name, "concurrency-1")
@@ -348,7 +374,12 @@ class ConcurrentRunTests(RunTestCase):
         self.assertEqual({(r["problem_id"], r["attempt_id"]) for r in records},
                          {(e["ARIA_TASK_ID"], e["ARIA_ATTEMPT_ID"]) for e in envs})
         self.assertEqual(len({e["LLM_BASE_URL"] for e in envs}), 3)
-        self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 3)
+        self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 6)
+        self.assertEqual(len({e["ARIA_TASK_WORKSPACE"] for e in envs}), 6)
+        for record in records:
+            workspace = run_dir / record["workspace"]
+            self.assertIn(record["problem_id"], (workspace / "solution.lean").read_text())
+            self.assertGreaterEqual(record["runtime_startup_s"], 0)
 
     def test_each_task_keeps_its_own_cap_and_status(self):
         FakeAgent.hang = {"putnam_1962_a1"}

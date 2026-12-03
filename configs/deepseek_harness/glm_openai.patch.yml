@@ -62,12 +62,16 @@
         serverName: lean
         transport: stdio
         command: !!js process.env.ARIA_PYTHON_BIN || 'python'
+        # The MCP server advertises only verify_lean in baseline mode; file-edit
+        # mode adds the six restricted tools. No native filesystem or shell tools.
         args: ['-m', 'aria_ta4_phase2.tools.lean_mcp_server']
         env:
           LEAN_SERVER_URL: !!js process.env.LEAN_SERVER_URL || 'http://lean-server:8000'
           LEAN_TOOL_TIMEOUT_S: !!js process.env.LEAN_TOOL_TIMEOUT_S || '120'
           LEAN_HTTP_TIMEOUT_S: !!js process.env.LEAN_HTTP_TIMEOUT_S || String(Number(process.env.LEAN_TOOL_TIMEOUT_S || 120) + 30)
           LEAN_DEBUG_INFOTREE: !!js process.env.LEAN_DEBUG_INFOTREE || 'false'
+          ARIA_TASK_WORKSPACE: !!js process.env.ARIA_TASK_WORKSPACE || ''
+          ARIA_AGENT_MODE: !!js process.env.ARIA_AGENT_MODE || 'full-source-v1'
           ARIA_TASK_ID: !!js process.env.ARIA_TASK_ID || ''
           ARIA_ATTEMPT_ID: !!js process.env.ARIA_ATTEMPT_ID || ''
           # The Run's Verifier-call log (one JSON line per verify_lean call); '' = off.
