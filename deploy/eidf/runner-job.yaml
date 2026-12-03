@@ -63,6 +63,8 @@ spec:
                 secretKeyRef:
                   name: yufan-github-pat
                   key: GITHUB_TOKEN
+            - name: LLM_API_KEY
+              value: "EMPTY"
             - name: PIP_NO_CACHE_DIR
               value: "1"
             - name: PYTHONUNBUFFERED

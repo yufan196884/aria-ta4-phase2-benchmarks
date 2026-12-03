@@ -35,6 +35,7 @@
         providers:
           glm-openai:
             displayName: GLM inference server (OpenAI-compatible)
+            apiKeyEnv: LLM_API_KEY
             api: openai-completions
             baseURL: !!js process.env.LLM_BASE_URL || 'http://llm-server:8000/v1'
             models:
