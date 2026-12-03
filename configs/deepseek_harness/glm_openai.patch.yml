@@ -62,6 +62,8 @@
         serverName: lean
         transport: stdio
         command: !!js process.env.ARIA_PYTHON_BIN || 'python'
+        # The MCP server advertises only verify_lean in baseline mode; file-edit
+        # mode adds the six restricted tools. No native filesystem or shell tools.
         args: ['-m', 'aria_ta4_phase2.tools.lean_mcp_server']
         env:
           LEAN_SERVER_URL: !!js process.env.LEAN_SERVER_URL || 'http://lean-server:8000'

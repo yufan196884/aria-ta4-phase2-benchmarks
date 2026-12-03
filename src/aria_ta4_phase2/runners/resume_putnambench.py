@@ -304,11 +304,11 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
             destination = archive / attempt_dir.relative_to(run_dir)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(attempt_dir), str(destination))
-            artifact_dir = run_dir / "verifier-artifacts" / attempt_dir.name
-            if artifact_dir.is_dir():
-                destination = archive / artifact_dir.relative_to(run_dir)
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(artifact_dir), str(destination))
+    for artifact_dir in (run_dir / "verifier-artifacts").glob("*"):
+        if artifact_dir.is_dir() and artifact_dir.name not in kept_attempts:
+            destination = archive / artifact_dir.relative_to(run_dir)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(artifact_dir), str(destination))
     _append(archive / "tasks.jsonl", _jsonl(errored) + "".join(b + "\n" for b in broken_records))
     _append(archive / detailed_path.name, _jsonl(r for r in rows if int(r["example_index"]) not in kept_indices)
             + "".join(b + "\n" for b in broken_rows))

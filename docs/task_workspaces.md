@@ -46,3 +46,7 @@ print("n", len(times), "median seconds", statistics.median(times), "max", max(ti
 Actual SDK/MCP startup overhead is deployment-dependent; no live measurements
 are claimed here. Trusted online submission validation and verifier-controlled
 termination are separate work (#40).
+
+Existing runs from an older checkout may fail the strict harness-patch hash
+check when resumed using this revision. Resume them with their original
+checkout/patch; do not bypass the reproducibility check.

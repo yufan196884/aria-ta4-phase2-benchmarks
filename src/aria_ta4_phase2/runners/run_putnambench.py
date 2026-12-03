@@ -6,8 +6,8 @@ one Task (pass@1), and writes per-Task records. Grading is a separate pass and
 is NOT done here.
 
 Requested concurrency ``c`` runs up to ``c`` Tasks at once: ``c`` slots, each
-with its own Harness runtime and its own recording-proxy route, take the next
-Problem as soon as their previous Task ends. Each Task keeps its own wall-clock
+with its own recording-proxy route, take the next Problem as soon as their
+previous Task ends. Each attempt owns its runtime and persistent workspace. Each Task keeps its own wall-clock
 cap, token cap and status; stopping one Task closes only its slot's runtime.
 
     python -m aria_ta4_phase2.runners.run_putnambench --config configs/runs/putnambench_lean4.yaml \\
@@ -232,7 +232,8 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
 
     Records are written to ``tasks.jsonl`` as Tasks end (after the records already there when ``append``),
     then the file is sorted by task index. ``extra_fields`` adds fields to the record of a task index.
-    ``dsh_home`` holds the slots' session stores (default ``<run_dir>/dsh-home``).
+    The legacy workspace/dsh_home arguments are retained for callers; attempt
+    directories now own their session stores.
     """
     counts = {status: 0 for status in task_budget.TASK_STATUSES}
     queue = iter(items)
@@ -263,9 +264,10 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
                     close_interrupted_calls(run_dir / VERIFIER_CALL_LOG, attempt)
                 record["attempt_id"] = attempt
                 record["workspace"] = str(task_workspace.relative_to(run_dir))
+                record["agent_mode"] = config.agent_mode
                 if config.agent_mode == "file-edit-v1" and record["status"] == task_budget.COMPLETED:
                     if record.get("final_response", "").strip() == "SUBMIT":
-                        source = WorkspaceFiles(task_workspace).read("solution.lean")
+                        source = WorkspaceFiles(task_workspace.resolve()).read("solution.lean")
                         atomic_write(attempt_root / "submission.lean", source)
                         record["submission_path"] = str((attempt_root / "submission.lean").relative_to(run_dir))
                         record["submission_sha256"] = hashlib.sha256(source.encode()).hexdigest()
@@ -298,7 +300,7 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
 
 def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: RecordingProxy,
                 slot: int, dsh_home: Path | None, task_id: str, attempt: str) -> harness_agent.DeepSeekHarnessAgent:
-    """The Harness runtime of one concurrency slot: its own proxy route, session store and slot label."""
+    """Fresh runtime for this attempt, using the concurrency slot’s proxy route."""
     env = harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG,
                               slot=slot, task_id=task_id, attempt=attempt, workspace=workspace)
     return harness_agent.DeepSeekHarnessAgent(
@@ -329,15 +331,8 @@ def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: in
         example_index=index, problem_id=problem.problem_id,
         token_cap=config.token_cap, on_token_cap=token_cap.reach, slot=slot,
     )
-    startup = time.perf_counter()
-    try:
-        agent.start()
-    except Exception as exc:
-        outcome = task_budget.error_outcome(exc, datetime.now(timezone.utc), time.perf_counter())
-        record["runtime_startup_s"] = time.perf_counter() - startup
-    else:
-        record["runtime_startup_s"] = time.perf_counter() - startup
-        outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
+    outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap,
+                        startup_metrics=record)
     record.update(outcome.record_fields())
     if outcome.result is not None:
         record.update(asdict(outcome.result))
@@ -357,12 +352,17 @@ def _sort_task_records(path: Path) -> None:
 
 def _run_task(agent: Any, problem_id: str, message: str,
               wall_clock_cap_s: float, token_cap: task_budget.TokenCapSignal | None = None,
+              *, startup_metrics: dict[str, Any] | None = None,
               ) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
     # Starting (or restarting) the runtime is not part of the Task's session, so not of its clock.
+    startup = time.perf_counter()
     try:
         agent.start()
     except Exception as exc:
         return task_budget.error_outcome(exc, datetime.now(timezone.utc), time.perf_counter())
+    finally:
+        if startup_metrics is not None:
+            startup_metrics["runtime_startup_s"] = time.perf_counter() - startup
     outcome = task_budget.run_with_task_budget(
         lambda: agent.solve(problem_id, message), agent.abort, wall_clock_cap_s,
         token_cap=token_cap,
