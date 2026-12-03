@@ -39,7 +39,8 @@ from aria_ta4_phase2.runners.run_config import (
 from aria_ta4_phase2.serving import engine_telemetry
 from aria_ta4_phase2.serving.recording_proxy import RecordingProxy, Sampling
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
-from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
+from aria_ta4_phase2.tasks.putnambench_prompt import task_message, task_prompt_version, task_prompt_hash
+from aria_ta4_phase2.tools.task_workspace import initialize_workspace, atomic_write, WorkspaceFiles
 from aria_ta4_phase2.tools.verifier_artifacts import close_interrupted_calls
 
 HARNESS_PROVIDER = "glm-openai"  # provider name defined in the harness patch
@@ -74,6 +75,8 @@ def sha256_file(path: Path) -> str:
 def agent_settings(config: RunConfig) -> dict[str, Any]:
     """Agent-side settings derived from the run config, recorded in the Run metadata."""
     return {
+        "agent_mode": config.agent_mode,
+        "workspace_policy": "isolated-attempt-v1",
         "task_budget": {
             "wall_clock_cap_s": config.wall_clock_cap_s,
             "clock": "starts with the Task's agent session (not while queued); includes model time, "
@@ -131,8 +134,8 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
         "config": config.to_dict(),
         "agent_settings": agent_settings(config),
         "putnambench_commit": putnambench_commit(Path(config.putnambench_root)),
-        "prompt_version": PROMPT_VERSION,
-        "prompt_sha256": prompt_sha256(),
+        "prompt_version": task_prompt_version(config.agent_mode),
+        "prompt_sha256": task_prompt_hash(config.agent_mode),
         "harness_patch_sha256": sha256_file(Path(config.harness_patch)),
         "attempts_per_problem": 1,
         "problem_ids": [p.problem_id for p in problems],
@@ -145,7 +148,7 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
 
 def harness_environment(config: RunConfig, llm_base_url: str | None = None,
                         verifier_call_log: Path | None = None, slot: int = 0,
-                        task_id: str = "", attempt: str = "") -> dict[str, str]:
+                        task_id: str = "", attempt: str = "", workspace: Path | None = None) -> dict[str, str]:
     """Environment variables the harness patch reads for endpoints and agent settings.
 
     ``llm_base_url`` is the recording proxy's address for this slot; it defaults to the endpoint itself.
@@ -169,6 +172,8 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "ARIA_TASK_SLOT": str(slot),
         "ARIA_TASK_ID": task_id,
         "ARIA_ATTEMPT_ID": attempt,
+        "ARIA_TASK_WORKSPACE": str(workspace.resolve()) if workspace else "",
+        "ARIA_AGENT_MODE": config.agent_mode,
     }
 
 
@@ -247,14 +252,24 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
                     return
                 index, problem = item
                 attempt = uuid4().hex
+                attempt_root = run_dir / "attempts" / str(index) / attempt
+                task_workspace = initialize_workspace(attempt_root, problem.read_source())
                 try:
-                    agent = _slot_agent(config, run_dir, workspace, proxy, slot, dsh_home,
+                    agent = _slot_agent(config, run_dir, task_workspace, proxy, slot, dsh_home,
                                         problem.problem_id, attempt)
                     with closing(agent):
                         record = _run_one_task(config, agent, proxy, slot, index, problem)
                 finally:
                     close_interrupted_calls(run_dir / VERIFIER_CALL_LOG, attempt)
                 record["attempt_id"] = attempt
+                record["workspace"] = str(task_workspace.relative_to(run_dir))
+                if config.agent_mode == "file-edit-v1" and record["status"] == task_budget.COMPLETED:
+                    if record.get("final_response", "").strip() == "SUBMIT":
+                        source = WorkspaceFiles(task_workspace).read("solution.lean")
+                        atomic_write(attempt_root / "submission.lean", source)
+                        record["submission_path"] = str((attempt_root / "submission.lean").relative_to(run_dir))
+                        record["submission_sha256"] = hashlib.sha256(source.encode()).hexdigest()
+                        record["submitted_source"] = source
                 record.update((extra_fields or {}).get(index, {}))
                 with lock:
                     out.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -285,10 +300,10 @@ def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: Record
                 slot: int, dsh_home: Path | None, task_id: str, attempt: str) -> harness_agent.DeepSeekHarnessAgent:
     """The Harness runtime of one concurrency slot: its own proxy route, session store and slot label."""
     env = harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG,
-                              slot=slot, task_id=task_id, attempt=attempt)
+                              slot=slot, task_id=task_id, attempt=attempt, workspace=workspace)
     return harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
-        workspace=workspace, dsh_home=(dsh_home or run_dir / "dsh-home") / f"slot-{slot}",
+        workspace=workspace, dsh_home=workspace.parent / "dsh-home",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
         reasoning_effort=reasoning_effort(config),
         env=env,
@@ -298,7 +313,7 @@ def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: Record
 def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: int, index: int,
                   problem: Problem) -> dict[str, Any]:
     """Run one Task on ``slot``'s runtime and return its ``tasks.jsonl`` record."""
-    message = build_task_message(problem.read_source())
+    message = task_message(problem.read_source(), config.agent_mode)
     record: dict[str, Any] = {
         "task_index": index,
         "problem_id": problem.problem_id,
@@ -314,7 +329,15 @@ def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: in
         example_index=index, problem_id=problem.problem_id,
         token_cap=config.token_cap, on_token_cap=token_cap.reach, slot=slot,
     )
-    outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
+    startup = time.perf_counter()
+    try:
+        agent.start()
+    except Exception as exc:
+        outcome = task_budget.error_outcome(exc, datetime.now(timezone.utc), time.perf_counter())
+        record["runtime_startup_s"] = time.perf_counter() - startup
+    else:
+        record["runtime_startup_s"] = time.perf_counter() - startup
+        outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap)
     record.update(outcome.record_fields())
     if outcome.result is not None:
         record.update(asdict(outcome.result))

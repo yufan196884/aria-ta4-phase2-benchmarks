@@ -53,7 +53,7 @@ from aria_ta4_phase2.runners.run_config import RunConfig, resolve_config
 from aria_ta4_phase2.serving import engine_telemetry
 from aria_ta4_phase2.serving.recording_proxy import RecordingProxy
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
-from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, prompt_sha256
+from aria_ta4_phase2.tasks.putnambench_prompt import task_prompt_version, task_prompt_hash
 
 # Task statuses that are final: a resume never re-runs these Tasks.
 KEPT_STATUSES = (task_budget.COMPLETED, task_budget.WALL_CLOCK_EXHAUSTED, task_budget.TOKEN_CAP_EXHAUSTED)
@@ -133,8 +133,8 @@ def check_unchanged(config: RunConfig, metadata: dict[str, Any]) -> list[Problem
     if not patch.is_file():
         raise FileNotFoundError(f"Harness patch not found: {patch}")
     checks = {
-        "prompt_version": PROMPT_VERSION,
-        "prompt_sha256": prompt_sha256(),
+        "prompt_version": task_prompt_version(config.agent_mode),
+        "prompt_sha256": task_prompt_hash(config.agent_mode),
         "harness_patch_sha256": run_putnambench.sha256_file(patch),
         "putnambench_commit": run_putnambench.putnambench_commit(Path(config.putnambench_root)),
     }
@@ -259,6 +259,9 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
     detailed_path = run_dir / metadata["detailed_results_file"]
     rows, broken_rows = _read_jsonl_tolerant(detailed_path)
     calls_path = run_dir / VERIFIER_CALL_LOG
+    for attempt_dir in (run_dir / "verifier-artifacts").glob("*"):
+        if attempt_dir.is_dir():
+            run_putnambench.close_interrupted_calls(calls_path, attempt_dir.name)
     calls, broken_calls = _read_jsonl_tolerant(calls_path)
 
     kept, errored, unstarted = plan_resume(problems, records)
@@ -292,6 +295,20 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
         return _in_kept_span(call, spans)
 
     kept_calls = [c for c in calls if keep_call(c)]
+    # Archive discarded and interrupted attempt directories, keeping relative paths.
+    attempts_root = run_dir / "attempts"
+    for index_dir in attempts_root.glob("*"):
+        for attempt_dir in index_dir.iterdir():
+            if attempt_dir.name in kept_attempts:
+                continue
+            destination = archive / attempt_dir.relative_to(run_dir)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(attempt_dir), str(destination))
+            artifact_dir = run_dir / "verifier-artifacts" / attempt_dir.name
+            if artifact_dir.is_dir():
+                destination = archive / artifact_dir.relative_to(run_dir)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(artifact_dir), str(destination))
     _append(archive / "tasks.jsonl", _jsonl(errored) + "".join(b + "\n" for b in broken_records))
     _append(archive / detailed_path.name, _jsonl(r for r in rows if int(r["example_index"]) not in kept_indices)
             + "".join(b + "\n" for b in broken_rows))

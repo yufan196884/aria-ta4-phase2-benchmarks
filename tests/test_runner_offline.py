@@ -348,7 +348,12 @@ class ConcurrentRunTests(RunTestCase):
         self.assertEqual({(r["problem_id"], r["attempt_id"]) for r in records},
                          {(e["ARIA_TASK_ID"], e["ARIA_ATTEMPT_ID"]) for e in envs})
         self.assertEqual(len({e["LLM_BASE_URL"] for e in envs}), 3)
-        self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 3)
+        self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 6)
+        self.assertEqual(len({e["ARIA_TASK_WORKSPACE"] for e in envs}), 6)
+        for record in records:
+            workspace = run_dir / record["workspace"]
+            self.assertIn(record["problem_id"], (workspace / "solution.lean").read_text())
+            self.assertGreaterEqual(record["runtime_startup_s"], 0)
 
     def test_each_task_keeps_its_own_cap_and_status(self):
         FakeAgent.hang = {"putnam_1962_a1"}

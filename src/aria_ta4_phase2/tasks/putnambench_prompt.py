@@ -80,3 +80,31 @@ def prompt_sha256() -> str:
     """Hash of the prompt template (system prompt and message layout)."""
     payload = PROMPT_VERSION + "\0" + SYSTEM_PROMPT + "\0" + _TASK_MESSAGE_TEMPLATE
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+# The legacy prompt/hash is intentionally unchanged for reproducibility.
+FILE_EDIT_PROMPT_VERSION = "putnambench-lean4-file-edit-v1"
+FILE_EDIT_PROMPT = """You are proving a formal theorem in Lean 4 with Mathlib.
+The original problem is already in solution.lean in your private task workspace.
+Use mcp__lean__list_files and mcp__lean__read_file to inspect it, then
+mcp__lean__replace_text, mcp__lean__insert_lines or mcp__lean__write_file to edit it.
+Use mcp__lean__verify_file on solution.lean early and often. For independent
+experiments use scratch.lean or mcp__lean__verify_lean with a complete source.
+Preserve all theorem statements and replace every sorry, including any answer
+definition. Do not use sorry, admit, new axioms or native_decide.
+Compiler feedback is not an official pass. Finish by replying exactly SUBMIT
+after verifying solution.lean; the controller will snapshot the file for the
+independent grader. No full source in the final message is needed.
+"""
+
+def task_prompt_version(mode: str) -> str:
+    return FILE_EDIT_PROMPT_VERSION if mode == "file-edit-v1" else PROMPT_VERSION
+
+
+def task_prompt_hash(mode: str) -> str:
+    if mode == "file-edit-v1":
+        return hashlib.sha256((FILE_EDIT_PROMPT_VERSION + "\0" + FILE_EDIT_PROMPT).encode()).hexdigest()
+    return prompt_sha256()
+
+
+def task_message(problem_file: str, mode: str) -> str:
+    return FILE_EDIT_PROMPT if mode == "file-edit-v1" else build_task_message(problem_file)

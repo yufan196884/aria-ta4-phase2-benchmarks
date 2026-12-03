@@ -61,7 +61,10 @@ def grade_task(record: dict[str, Any], original: OriginalProblem, config: Grader
     """Verdict for one Task record. Only ``completed`` Tasks have a Final submission."""
     if record.get("status") != task_budget.COMPLETED:
         return not_solved(NO_SUBMISSION, f"no submission (Task status {record.get('status')})")
-    submission = extract_final_submission(record.get("final_response"))
+    if "submitted_source" in record:
+        submission = record["submitted_source"]
+    else:
+        submission = extract_final_submission(record.get("final_response"))
     rejection, submitted = precheck(original.problem_id, original, submission, config)
     if rejection is not None:
         return rejection
