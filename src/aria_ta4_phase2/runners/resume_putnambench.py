@@ -284,12 +284,19 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
              ((_parse_time(r.get("started_at")), _parse_time(r.get("ended_at")), r) for r in kept)
              if s is not None and e is not None]
     kept_rows = [r for r in rows if int(r["example_index"]) in kept_indices]
-    kept_calls = [c for c in calls if _in_kept_span(c, spans)]
+    kept_attempts = {r["attempt_id"] for r in kept if r.get("attempt_id")}
+
+    def keep_call(call: dict) -> bool:
+        if call.get("attempt_id"):
+            return call["attempt_id"] in kept_attempts
+        return _in_kept_span(call, spans)
+
+    kept_calls = [c for c in calls if keep_call(c)]
     _append(archive / "tasks.jsonl", _jsonl(errored) + "".join(b + "\n" for b in broken_records))
     _append(archive / detailed_path.name, _jsonl(r for r in rows if int(r["example_index"]) not in kept_indices)
             + "".join(b + "\n" for b in broken_rows))
     _append(archive / VERIFIER_CALL_LOG,
-            _jsonl(c for c in calls if not _in_kept_span(c, spans)) + "".join(b + "\n" for b in broken_calls))
+            _jsonl(c for c in calls if not keep_call(c)) + "".join(b + "\n" for b in broken_calls))
     stale = [run_dir / name for name in STALE_FILES]
     stale += [p for kind, p in phase1_paths(run_dir, metadata).items() if kind != "detailed_results"]
     for path in stale:

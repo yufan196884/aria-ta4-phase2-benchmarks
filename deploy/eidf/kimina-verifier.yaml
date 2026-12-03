@@ -21,8 +21,8 @@
 #     replicas x LEAN_SERVER_MAX_REPLS >= c
 #
 # - LEAN_SERVER_MAX_REPLS: Lean REPLs per pod (requests beyond that wait in
-#   Kimina, up to LEAN_SERVER_MAX_WAIT seconds; the wait counts toward the
-#   agent's verify_lean_timeout_s).
+#   Kimina, up to LEAN_SERVER_MAX_WAIT seconds; the HTTP deadline includes this wait
+#   plus the compilation budget).
 # - replicas: set BOTH `parallelism` and `completions` below. The Service
 #   spreads requests over the pods; /verify is stateless, so any pod can serve
 #   any request.
@@ -87,7 +87,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: kimina
-          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1
+          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1-verifier-v1
           imagePullPolicy: IfNotPresent
           env:
             - name: LEAN_SERVER_MAX_REPLS
@@ -95,14 +95,17 @@ spec:
             - name: LEAN_SERVER_MAX_REPL_MEM
               value: 64G
             - name: LEAN_SERVER_MAX_WAIT
-              value: "120"
+              value: "10"
+            - name: LEAN_SERVER_INIT_REPLS
+              value: '{"import Mathlib":1}'
           ports:
             - name: http
               containerPort: 8000
               protocol: TCP
-          # Mathlib loads lazily on the first request; the port opens early.
+          # /health is served after the configured REPLs finish initialization.
           readinessProbe:
-            tcpSocket:
+            httpGet:
+              path: /health
               port: 8000
             periodSeconds: 10
           resources:

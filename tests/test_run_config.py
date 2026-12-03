@@ -52,7 +52,7 @@ class ResolveConfigTests(unittest.TestCase):
 
     def test_agent_setting_defaults(self):
         config = resolve_config(BASE, {})
-        self.assertEqual(config.verify_lean_timeout_s, 60.0)
+        self.assertEqual(config.verify_lean_timeout_s, 120.0)
         self.assertEqual(config.wall_clock_cap_s, 3600.0)
         self.assertIsNone(config.token_cap)  # off by default
         self.assertEqual((config.temperature, config.top_p, config.seed_base), (1.0, None, 42))

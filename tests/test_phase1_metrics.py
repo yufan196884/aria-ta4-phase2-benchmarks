@@ -222,7 +222,7 @@ class FormulaTests(unittest.TestCase):
 class VerifierCallLogTests(unittest.TestCase):
     def test_calls_that_reach_the_verifier_are_logged(self):
         class Client:
-            def verify(self, code):
+            def verify(self, code, custom_id):
                 return {"results": [{"response": {"env": 1}}]}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -238,7 +238,7 @@ class VerifierCallLogTests(unittest.TestCase):
 
     def test_calls_carry_the_runners_slot(self):
         class Client:
-            def verify(self, code):
+            def verify(self, code, custom_id):
                 return {"results": [{"response": {"env": 1}}]}
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"ARIA_TASK_SLOT": "2"}):

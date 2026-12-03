@@ -36,7 +36,7 @@ wall_clock_cap_s: 3600
 token_cap: null
 # Agent settings (all recorded in metadata.json). Sampling defaults follow
 # Phase 1; set them per model, since models recommend different values.
-verify_lean_timeout_s: 60  # a timeout is returned to the agent as a tool error
+verify_lean_timeout_s: 120  # a timeout is returned to the agent as a tool error
 temperature: 1.0
 top_p: null                # null = unset (engine default)
 seed_base: 42              # per-Task seed = seed_base + task index

@@ -30,7 +30,7 @@ putnambench_root: third_party/PutnamBench
 harness_patch: configs/deepseek_harness/glm_openai.patch.yml
 wall_clock_cap_s: 3600
 token_cap: null
-verify_lean_timeout_s: 60
+verify_lean_timeout_s: 120
 temperature: 1.0
 top_p: null
 seed_base: 42

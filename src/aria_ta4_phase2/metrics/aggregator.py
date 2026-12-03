@@ -385,7 +385,7 @@ def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wal
             "p50_latency_s": median(all_latencies),
             "p99_latency_s": p99(all_latencies),
             "total_latency_s": sum(all_latencies),
-            "timeouts": sum(1 for c in verifier_calls if c.get("error_type") == "timeout"),
+            "timeouts": sum(1 for c in verifier_calls if c.get("error_type") in {"timeout", "compile_timeout", "http_timeout"}),
         }
 
     tool_waits = [max(0.0, (finite_nonnegative(r.get("wall_time_s")) or 0.0)
