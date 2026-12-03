@@ -99,6 +99,8 @@ class DeepSeekHarnessAgent:
         if self.env.get("ARIA_ATTEMPT_ID"):
             session_id += "-" + self.env["ARIA_ATTEMPT_ID"]
         result = runtime.run(prompt, session_id=session_id)
+        # No verified SDK continuation callback is assumed. The trusted record,
+        # not the model's final text, determines success in file-edit-v2.
         raw_reason = getattr(result, "finish_reason", None)
         reason = str(raw_reason) if raw_reason is not None else "unknown"
         events = getattr(result, "events", None)
