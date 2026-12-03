@@ -9,6 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 import os
+import json
+import subprocess
 import re
 import time
 from typing import Any, Optional
@@ -122,6 +124,9 @@ def register_file_tools(server: Any, files: WorkspaceFiles, call_log: str,
     def action(fn, *args):
         try:
             value = fn(*args)
+            if os.getenv("ARIA_AGENT_MODE") == "file-edit-v2" and args and args[0] == "solution.lean" and fn in (files.write, files.replace, files.insert):
+                from aria_ta4_phase2.tools.trusted_submission import SubmissionStore
+                SubmissionStore(files.root.parent).candidate(files.read("solution.lean"))
             return {"status": "ok", **(value if isinstance(value, dict) else
                                       {"files": value} if isinstance(value, list) else {})}
         except (OSError, ValueError) as exc:
@@ -162,6 +167,61 @@ def register_file_tools(server: Any, files: WorkspaceFiles, call_log: str,
         return verify_lean_code(code, client=client, call_log=call_log)
 
 
+def register_trusted_tools(server, files):
+    from aria_ta4_phase2.tools.mathlib_search import MathlibSource, declaration_code
+    from aria_ta4_phase2.tools.trusted_submission import SubmissionStore
+    store = SubmissionStore(files.root.parent)
+
+    def logged(name, fn):
+        tic = time.perf_counter()
+        try:
+            result = fn()
+            return {"status": "ok", **result}
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            result = {"status": "tool_error", "detail": str(exc)[:2000]}
+            return result
+        finally:
+            with (files.root.parent / "discovery-calls.jsonl").open("a") as stream:
+                stream.write(json.dumps({"tool": name, "latency_s": time.perf_counter()-tic,
+                                         "status": result.get("status", "ok")}) + "\n")
+
+    def source():
+        return MathlibSource(os.environ["ARIA_MATHLIB_ROOT"], os.environ["ARIA_MATHLIB_REVISION"])
+
+    @server.tool()
+    def search_mathlib(query: str, max_results: int = 20) -> dict:
+        """Search literal text in the pinned Mathlib source; returns modules and lines."""
+        return logged("search_mathlib", lambda: source().search(query, max_results))
+
+    @server.tool()
+    def read_mathlib_source(module: str, start_line: int, end_line: int) -> dict:
+        """Read up to 100 lines of a Mathlib module."""
+        return logged("read_mathlib_source", lambda: source().read(module, start_line, end_line))
+
+    @server.tool()
+    def check_declaration(name: str) -> dict:
+        """Ask Lean for the type of a qualified declaration."""
+        return logged("check_declaration", lambda: verify_lean_code(declaration_code(name)))
+
+    @server.tool()
+    def submit_solution() -> dict:
+        """Validate and freeze the exact solution.lean bytes using the trusted grader."""
+        tic = time.perf_counter()
+        result = {"status": "infrastructure_error"}
+        try:
+            result = store.submit(files.read("solution.lean"), os.environ["ARIA_TASK_ID"],
+                                  os.environ["ARIA_GRADER_CONFIG"], os.environ["ARIA_SUBMISSION_VERIFIER"],
+                                  tool_timeout_s())
+            return result
+        except (OSError, ValueError) as exc:
+            result = {"status": "infrastructure_error", "detail": str(exc)[:2000]}
+            return result
+        finally:
+            with (files.root.parent / "submission-calls.jsonl").open("a") as stream:
+                stream.write(json.dumps({"tool": "submit_solution", "latency_s": time.perf_counter()-tic,
+                                         "status": result["status"]}) + "\n")
+
+
 def main() -> None:
     # Import lazily: the rest of this repository works without the optional MCP extra.
     from mcp.server.fastmcp import FastMCP
@@ -177,12 +237,15 @@ def main() -> None:
         """
         return verify_lean_code(code, call_log=verifier_call_log())
 
-    if os.getenv("ARIA_AGENT_MODE") == "file-edit-v1":
+    if os.getenv("ARIA_AGENT_MODE") in ("file-edit-v1", "file-edit-v2"):
         workspace = os.environ["ARIA_TASK_WORKSPACE"]
         log = verifier_call_log()
         if not workspace or not log:
             raise ValueError("File tools require an attempt workspace and verifier log")
-        register_file_tools(server, WorkspaceFiles(Path(workspace)), log)
+        files = WorkspaceFiles(Path(workspace))
+        register_file_tools(server, files, log)
+        if os.getenv("ARIA_AGENT_MODE") == "file-edit-v2":
+            register_trusted_tools(server, files)
 
     server.run(transport="stdio")
 
