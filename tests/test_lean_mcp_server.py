@@ -15,7 +15,7 @@ class StubClient:
     def __init__(self, response):
         self.response = response
 
-    def verify(self, code):
+    def verify(self, code, custom_id):
         return self.response
 
 
@@ -91,7 +91,7 @@ class SlowVerifier:
 class VerifyLeanTimeoutTests(unittest.TestCase):
     def test_default_and_env_timeout(self):
         with mock.patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(tool_timeout_s(), 60.0)
+            self.assertEqual(tool_timeout_s(), 120.0)
         with mock.patch.dict(os.environ, {"LEAN_TOOL_TIMEOUT_S": "2.5"}):
             self.assertEqual(tool_timeout_s(), 2.5)
 
@@ -102,7 +102,7 @@ class VerifyLeanTimeoutTests(unittest.TestCase):
             result = verify_lean_code("import Mathlib\ntheorem t : True := trivial", client)
         finally:
             verifier.close()
-        self.assertEqual((result["status"], result["error_type"]), ("tool_error", "timeout"))
+        self.assertEqual((result["status"], result["error_type"]), ("tool_error", "http_timeout"))
         self.assertIn("timed out", result["detail"])
 
     def test_tool_uses_configured_timeout(self):

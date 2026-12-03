@@ -1,0 +1,169 @@
+diff --git a/Dockerfile b/Dockerfile
+index e644692..c514617 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -27,7 +27,7 @@ ENV LEAN_SERVER_LEAN_VERSION=${LEAN_SERVER_LEAN_VERSION} \
+     # LEAN_SERVER_API_KEY is provided at runtime via docker-compose (.env) or -e
+
+ RUN apt-get update && apt-get install -y \
+-      ca-certificates curl git build-essential unzip jq \
++      ca-certificates curl git build-essential unzip jq nodejs npm \
+     && apt-get clean && rm -rf /var/lib/apt/lists/*
+
+ COPY setup.sh /usr/local/bin/
+diff --git a/client/kimina_client/models.py b/client/kimina_client/models.py
+index 10f6ae5..62b6953 100644
+--- a/client/kimina_client/models.py
++++ b/client/kimina_client/models.py
+@@ -249,6 +249,7 @@ class ReplRequest(BaseRequest):
+
+
+ class ReplResponse(BaseModel):
++    verifier_stats: dict[str, Any] | None = None
+     id: str = Field(..., description="Identifier to trace the snippet")
+     time: float = 0.0
+     error: str | None = None
+@@ -465,6 +466,7 @@ class CheckResponse(BaseModel):
+
+
+ class BackwardResponse(TypedDict):
++    verifier_stats: NotRequired[dict[str, Any] | None]
+     custom_id: str
+     error: NotRequired[
+         str | None
+diff --git a/server/manager.py b/server/manager.py
+index 7e35925..cee5dee 100644
+--- a/server/manager.py
++++ b/server/manager.py
+@@ -3,7 +3,7 @@ from __future__ import annotations
+ import asyncio
+ import json
+ from datetime import datetime
+-from time import time
++from time import monotonic, time
+
+ from kimina_client import ReplResponse, Snippet
+ from loguru import logger
+@@ -27,6 +27,7 @@ class Manager:
+         self.max_repl_uses = max_repl_uses
+         self.max_repl_mem = max_repl_mem
+         self.init_repls = init_repls
++        self.warmup_s: float | None = None
+
+         self._lock: asyncio.Lock | None = None
+         self._cond: asyncio.Condition | None = None
+@@ -53,6 +54,7 @@ class Manager:
+             raise ValueError(
+                 f"Cannot initialize REPLs: Σ (INIT_REPLS values) = {sum(self.init_repls.values())} > {self.max_repls} = MAX_REPLS"
+             )
++        warmup_start = monotonic()
+         initialized_repls: list[Repl] = []
+         for header, count in self.init_repls.items():
+             for _ in range(count):
+@@ -60,11 +62,15 @@ class Manager:
+
+         async def _prep_and_release(repl: Repl) -> None:
+             # All initialized imports should finish in 60 seconds.
+-            await self.prep(repl, snippet_id="init", timeout=60, debug=False)
++            result = await self.prep(repl, snippet_id="init", timeout=60, debug=False)
++            if result is None or result.error or result.analyze().status.value != "valid":
++                raise ReplError(f"Cannot prewarm header: {result}")
+             await self.release_repl(repl)
+
+         await asyncio.gather(*(_prep_and_release(r) for r in initialized_repls))
+
++        self.warmup_s = monotonic() - warmup_start
++        logger.info("REPL pool warmup_s={}", self.warmup_s)
+         logger.info(f"Initialized REPLs with: {json.dumps(self.init_repls, indent=2)}")
+
+     async def get_repl(
+diff --git a/server/routers/backward.py b/server/routers/backward.py
+index ca5c119..fee8664 100644
+--- a/server/routers/backward.py
++++ b/server/routers/backward.py
+@@ -43,6 +43,7 @@ async def one_pass_verify_batch(
+
+         result = BackwardResponse(
+             custom_id=check_response.id,
++            verifier_stats=check_response.verifier_stats,
+             error=check_response.error,
+             response=extended_response,
+         )
+diff --git a/server/routers/check.py b/server/routers/check.py
+index 4362e14..7e8cdd0 100644
+--- a/server/routers/check.py
++++ b/server/routers/check.py
+@@ -13,6 +13,7 @@ from ..errors import NoAvailableReplError
+ from ..manager import Manager
+ from ..prisma_client import prisma
+ from ..repl import Repl
++from ..settings import settings
+ from ..split import split_snippet
+
+ router = APIRouter()
+@@ -74,21 +75,35 @@ async def run_checks(
+             header = split_result.header
+             body = split_result.body
+             header_line_count = split_result.header_line_count
++            clock = asyncio.get_running_loop().time
++            queued = clock()
+             try:
+                 repl = await manager.get_repl(header, snippet.id, reuse=reuse)
+             except NoAvailableReplError:
+-                logger.exception("No available REPLs")
++                logger.exception("No available REPLs for {}", snippet.id)
+                 raise HTTPException(429, "No available REPLs") from None
+             except Exception as e:
+                 logger.exception("Failed to get REPL: %s", e)
+                 raise HTTPException(500, str(e)) from e
+
+-            # if reuse is false we should not run the header separate from body
++            acquired = clock()
++            deadline = acquired + timeout
++            stats = {
++                "queue_time_s": acquired - queued,
++                "repl_id": repl.uuid.hex,
++                "warmup_s": manager.warmup_s,
++                "init_repls": manager.init_repls,
++                "pool_wait_s": settings.max_wait,
++                "repl_reused": repl.is_running,
++            }
+             try:
+-                prep = await manager.prep(repl, snippet.id, timeout, debug)
++                prep = await asyncio.wait_for(manager.prep(repl, snippet.id, timeout, debug), timeout)
++                stats["header_time_s"] = clock() - acquired
+                 if prep and prep.error:
++                    prep.verifier_stats = stats
+                     return prep
+             except TimeoutError:
++                stats["header_time_s"] = clock() - acquired
+                 error = f"Lean REPL header command timed out in {timeout} seconds"
+                 uuid_hex = repl.uuid.hex
+                 await manager.destroy_repl(repl)
+@@ -106,6 +121,7 @@ async def run_checks(
+                     )
+                 return ReplResponse(
+                     id=snippet.id,
++                    verifier_stats=stats,
+                     error=error,
+                     time=timeout,
+                     diagnostics={
+@@ -119,8 +135,9 @@ async def run_checks(
+
+             try:
+                 resp = await repl.send_timeout(
+-                    Snippet(id=snippet.id, code=body), timeout, infotree=infotree
++                    Snippet(id=snippet.id, code=body), max(0, deadline - clock()), infotree=infotree
+                 )
++                resp.verifier_stats = stats
+                 _apply_header_offset(resp, header_line_count)
+             except TimeoutError:
+                 error = f"Lean REPL command timed out in {timeout} seconds"
+@@ -140,6 +157,7 @@ async def run_checks(
+                     )
+                 resp = ReplResponse(
+                     id=snippet.id,
++                    verifier_stats=stats,
+                     error=error,
+                     time=timeout,
+                     diagnostics={

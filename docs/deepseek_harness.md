@@ -60,7 +60,8 @@ Every agent-side setting is a run-config field with a documented default. All of
 
 | Field | Default | Effect |
 |---|---|---|
-| `verify_lean_timeout_s` | `60` | Time limit for one `verify_lean` call, also sent to Kimina as its request `timeout`. On timeout the agent receives `{"status": "tool_error", "error_type": "timeout"}` and the Task continues. The Harness MCP timeout is set 30 s higher, as a backstop only. |
+| `verify_lean_timeout_s` | `120` | Compilation seconds across cold header and body on the pinned verifier. HTTP allows another 30 s for queueing and transfer. MCP allows another 30 s beyond HTTP. |
+| `verify_lean_infotree` | `false` | Request original information trees for diagnostic runs. Full responses go in the call artifacts. |
 | `temperature` | `1.0` | Sampling temperature (Phase 1 default). |
 | `top_p` | `null` | Unset by default, which leaves the serving engine's default. Set it per model if the model recommends one. |
 | `seed_base` | `42` | The seed for the Task at index `i` is `seed_base + i`. It is recorded in each `tasks.jsonl` record. |

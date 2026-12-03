@@ -49,7 +49,7 @@ class FakeAgent:
         self.running = True
         return self
 
-    def __exit__(self, *exc):
+    def close(self):
         self.running = False
 
     def start(self):
@@ -169,7 +169,7 @@ class OfflineRunTests(RunTestCase):
     def test_agent_settings_recorded_and_passed_to_harness(self):
         run_dir = run_putnambench.run(self.config)
         settings = json.loads((run_dir / "metadata.json").read_text())["agent_settings"]
-        self.assertEqual(settings["verify_lean"]["timeout_s"], 60.0)
+        self.assertEqual(settings["verify_lean"]["timeout_s"], 120.0)
         self.assertEqual(settings["sampling"]["temperature"], 1.0)
         self.assertIsNone(settings["sampling"]["top_p"])
         self.assertEqual(settings["context_window"], 1_048_576)
@@ -185,7 +185,7 @@ class OfflineRunTests(RunTestCase):
         self.assertEqual(FakeAgent.kwargs["reasoning_effort"], "high")
 
         env = FakeAgent.kwargs["env"]
-        self.assertEqual(env["LEAN_TOOL_TIMEOUT_S"], "60")
+        self.assertEqual(env["LEAN_TOOL_TIMEOUT_S"], "120")
         self.assertEqual(env["LLM_CONTEXT_WINDOW"], "1048576")
         self.assertEqual(env["ARIA_PRESERVE_THINKING"], "true")
         self.assertTrue(env["LLM_BASE_URL"].startswith("http://127.0.0.1:"))  # the recording proxy
@@ -313,7 +313,7 @@ class OfflineRunTests(RunTestCase):
         FakeAgent.solve_delay_s = 0.1
         run_dir = run_putnambench.run(self.config)
         self.assertEqual(FakeAgent.max_running_at_once, 1)
-        self.assertEqual(len(FakeAgent.instances), 1)
+        self.assertEqual(len(FakeAgent.instances), self.config.n)
         self.assertEqual({r["slot"] for r in self.read_records(run_dir)}, {0})
 
 
@@ -344,7 +344,9 @@ class ConcurrentRunTests(RunTestCase):
         self.assertEqual([r["seed"] for r in records], [42 + i for i in range(6)])
         # One runtime per slot, each with its own proxy route, slot label and session store.
         envs = [a.env for a in FakeAgent.instances]
-        self.assertEqual(sorted(e["ARIA_TASK_SLOT"] for e in envs), ["0", "1", "2"])
+        self.assertEqual(sorted({e["ARIA_TASK_SLOT"] for e in envs}), ["0", "1", "2"])
+        self.assertEqual({(r["problem_id"], r["attempt_id"]) for r in records},
+                         {(e["ARIA_TASK_ID"], e["ARIA_ATTEMPT_ID"]) for e in envs})
         self.assertEqual(len({e["LLM_BASE_URL"] for e in envs}), 3)
         self.assertEqual(len({a.kwargs_dsh_home for a in FakeAgent.instances}), 3)
 

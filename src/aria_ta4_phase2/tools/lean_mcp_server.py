@@ -6,16 +6,18 @@ Only a trusted controller may decide whether the original theorem was proved.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import json
+from pathlib import Path
+from uuid import uuid4
 import os
 import re
 import time
 from typing import Any, Optional
 
-from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError, LeanServerTimeout
+from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError
+from aria_ta4_phase2.tools.verifier_artifacts import begin_call, finish_call
 
 MAX_CODE_CHARS = int(os.getenv("LEAN_TOOL_MAX_CODE_CHARS", "100000"))
-DEFAULT_TIMEOUT_S = 60.0
+DEFAULT_TIMEOUT_S = 120.0
 MAX_DIAGNOSTIC_CHARS = 16000
 UNTRUSTED_CONSTRUCTS = re.compile(r"\b(?:sorry|admit|sorryAx|axiom|unsafe)\b")
 
@@ -28,11 +30,21 @@ def inspect_verification(code: str, response: dict[str, Any]) -> dict[str, Any]:
     entry = results[0]
     if not isinstance(entry, dict):
         return {"status": "protocol_error", "detail": str(entry)[:MAX_DIAGNOSTIC_CHARS]}
-    if entry.get("error"):
-        return {"status": "tool_error", "detail": str(entry["error"])[:MAX_DIAGNOSTIC_CHARS]}
     data = entry.get("response")
+    stats = entry.get("verifier_stats") or {}
+    timing = {"lean_time_s": entry.get("time", data.get("time") if isinstance(data, dict) else None)}
+    if isinstance(stats, dict):
+        timing.update({k: stats.get(k) for k in ("queue_time_s", "header_time_s", "repl_id", "repl_reused")})
+    if entry.get("error"):
+        detail = str(entry["error"])[:MAX_DIAGNOSTIC_CHARS]
+        timed_out = re.match(r"Lean REPL (?:header )?command timed out\b", detail)
+        return {**timing, "status": "tool_error",
+                "error_type": "compile_timeout" if timed_out else "infrastructure_error", "detail": detail}
     if not isinstance(data, dict):
         return {"status": "protocol_error", "detail": str(entry)[:MAX_DIAGNOSTIC_CHARS]}
+    if data.get("message"):
+        return {**timing, "status": "tool_error", "error_type": "infrastructure_error",
+                "detail": str(data["message"])[:MAX_DIAGNOSTIC_CHARS]}
     messages = data.get("messages") or []
     sorries = data.get("sorries") or []
     if not isinstance(messages, list) or not isinstance(sorries, list):
@@ -48,7 +60,8 @@ def inspect_verification(code: str, response: dict[str, Any]) -> dict[str, Any]:
         "messages": str(messages)[:MAX_DIAGNOSTIC_CHARS],
         "sorries": str(sorries)[:MAX_DIAGNOSTIC_CHARS],
         "contains_prohibited_construct": prohibited,
-        "lean_time_s": data.get("time"),
+        **timing,
+        "error_type": "lean_error" if errors else None,
         "note": (
             "Diagnostic feedback only; no_reported_errors is NOT a verified PutnamBench pass. "
             "The trusted grader must fix the original theorem and reject unauthorized axioms."
@@ -57,7 +70,7 @@ def inspect_verification(code: str, response: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_timeout_s() -> float:
-    """The verify_lean timeout the runner passes in LEAN_TOOL_TIMEOUT_S (default 60 s)."""
+    """The verify_lean timeout the runner passes in LEAN_TOOL_TIMEOUT_S (default 120 s)."""
     value = float(os.getenv("LEAN_TOOL_TIMEOUT_S", str(DEFAULT_TIMEOUT_S)))
     if value <= 0:
         raise ValueError("LEAN_TOOL_TIMEOUT_S must be positive")
@@ -69,27 +82,6 @@ def verifier_call_log() -> Optional[str]:
     return os.getenv("ARIA_VERIFIER_CALL_LOG") or None
 
 
-def task_slot() -> Optional[int]:
-    """The runner's concurrency slot this tool serves (ARIA_TASK_SLOT; None when unset)."""
-    value = os.getenv("ARIA_TASK_SLOT", "").strip()
-    return int(value) if value.isdigit() else None
-
-
-def log_verifier_call(path: str, started_at: datetime, latency_s: float, result: dict[str, Any]) -> None:
-    """Append one Verifier call (start, latency, tool status, slot) to the Run's log; never fails the tool call."""
-    entry = {"started_at": started_at.isoformat(), "latency_s": latency_s, "status": result.get("status")}
-    slot = task_slot()
-    if slot is not None:
-        entry["slot"] = slot  # lets the metrics tell overlapping Tasks' calls apart
-    if result.get("error_type"):
-        entry["error_type"] = result["error_type"]
-    try:
-        with open(path, "a", encoding="utf-8") as stream:
-            stream.write(json.dumps(entry) + "\n")
-    except OSError:
-        pass
-
-
 def verify_lean_code(code: str, client: KiminaLeanClient | None = None,
                      call_log: Optional[str] = None) -> dict[str, Any]:
     """Compile ``code`` on the Verifier; a call that reaches it is logged to ``call_log`` when given."""
@@ -98,21 +90,27 @@ def verify_lean_code(code: str, client: KiminaLeanClient | None = None,
     if len(code) > MAX_CODE_CHARS:
         return {"status": "invalid_input", "detail": f"Lean source exceeds {MAX_CODE_CHARS} characters"}
     started_at, tic = datetime.now(timezone.utc), time.perf_counter()
-    result = _verify(code, client)
-    if call_log:
-        log_verifier_call(call_log, started_at, time.perf_counter() - tic, result)
-    return result
-
-
-def _verify(code: str, client: KiminaLeanClient | None) -> dict[str, Any]:
+    call_id = uuid4().hex
+    log = Path(call_log) if call_log else None
+    record = begin_call(log, code, call_id, started_at) if log else None
+    raw = None
     try:
-        response = (client or KiminaLeanClient(timeout=tool_timeout_s())).verify(code)
-    except LeanServerTimeout as exc:
-        # A timeout is an ordinary tool error: the agent sees it and the Task continues.
-        return {"status": "tool_error", "error_type": "timeout", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
+        if client is None:
+            compile_s = tool_timeout_s()
+            client = KiminaLeanClient(timeout=compile_s,
+                                      http_timeout=float(os.getenv("LEAN_HTTP_TIMEOUT_S", compile_s + 30)),
+                                      debug_infotree=os.getenv("LEAN_DEBUG_INFOTREE") == "true")
+        raw = client.verify(code, custom_id=call_id)
+        result = inspect_verification(code, raw)
+        if result["status"] == "protocol_error":
+            result["error_type"] = "protocol_error"
     except (LeanServerError, OSError) as exc:
-        return {"status": "tool_error", "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
-    return inspect_verification(code, response)
+        raw = getattr(exc, "raw", None)
+        result = {"status": "tool_error", "error_type": getattr(exc, "error_type", "infrastructure_error"),
+                  "detail": str(exc)[:MAX_DIAGNOSTIC_CHARS]}
+    if record is not None:
+        finish_call(log, record, result, raw, time.perf_counter() - tic)
+    return result
 
 
 def main() -> None:

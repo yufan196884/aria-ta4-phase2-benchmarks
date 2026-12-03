@@ -20,9 +20,11 @@ Throughout: `alias k='kubectl -n eidf230ns'`.
 ## 0. One-time setup
 
 1. **Model weights** on `llm-cache-pvc` at `/llm-cache-pvc/models/zai-org/GLM-5.3-Flash` (~306 GiB of FP8).
-2. **Kimina image.** Build `aria-kimina-lean:4.33.1` as in [docs/lean_server.md](../../docs/lean_server.md#1-build-a-putnambench-compatible-image-linux--docker), including the Node.js fix, then push it to a registry the cluster can pull from:
+2. **Kimina images.** For the independent grader, build `aria-kimina-lean:4.33.1` as in [docs/lean_server.md](../../docs/lean_server.md#1-build-a-putnambench-compatible-image-linux--docker), including the Node.js fix, then push it to a registry the cluster can pull from:
 
    ```bash
+   bash scripts/build_lean_verifier.sh ghcr.io/yufan196884/aria-kimina-lean:4.33.1-verifier-v1
+   docker push ghcr.io/yufan196884/aria-kimina-lean:4.33.1-verifier-v1
    docker tag aria-kimina-lean:4.33.1 ghcr.io/yufan196884/aria-kimina-lean:4.33.1
    docker push ghcr.io/yufan196884/aria-kimina-lean:4.33.1
    ```
@@ -132,5 +134,5 @@ The Services, ConfigMap, Secret and `aria-results-pvc` (with the results) remain
 ## Scaling beyond the smoke Run
 
 - **N = 100:** copy the smoke config, set `n: 100`, and fill in `engine_version` from the vLLM log. Recreate the ConfigMap from that file.
-- **Requested concurrency c:** set `concurrency: c` in the run config and size the agent Verifier so that `replicas × LEAN_SERVER_MAX_REPLS ≥ c`, with the per-pod CPU and memory given in [`kimina-verifier.yaml`](kimina-verifier.yaml). vLLM runs at most 16 sequences at once (`--max-num-seqs 16`), so raise that before going above c = 16. Give the runner Job about 1 CPU per 4 slots beyond the default 4. The Grader instance stays at one REPL.
+- **Requested concurrency c:** set `concurrency: c` in the run config and size the agent Verifier so that `replicas × LEAN_SERVER_MAX_REPLS ≥ c`, with the per-pod CPU and memory given in [`kimina-verifier.yaml`](kimina-verifier.yaml). vLLM runs at most 16 sequences at once (`--max-num-seqs 16`), so raise that before going above c = 16. Set the `import Mathlib` count in `LEAN_SERVER_INIT_REPLS` to the per-pod pool size. Give the runner Job about 1 CPU per 4 slots beyond the default 4. The Grader instance stays at one REPL.
 - **Another Platform:** add `deploy/<platform>/` with its own recipes and a run config pointing at that Platform's endpoints. Nothing in `src/` changes.

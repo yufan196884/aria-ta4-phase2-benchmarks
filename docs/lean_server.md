@@ -42,7 +42,15 @@ docker build \
 
 **Important:** This is a targeted build configuration based on the published Dockerfile/setup.sh and an existing REPL version tag, not a claim of a tested end-to-end build. If Kimina has changed its REPL interface, check the compatibility of this particular combination before the actual benchmark.
 
-## 2. Run the verifier
+## 2. Run the interactive verifier
+
+Build the separate image used by the verifier Job from the benchmark repository root:
+
+```bash
+bash scripts/build_lean_verifier.sh
+```
+
+The script checks out Kimina `fb2393de3461db35eda4c714e3fd21187e92ec90`, applies the verifier patch and pins the same Lean, Mathlib and REPL versions as the grader.
 
 ```bash
 docker run --rm --name aria-lean-server \
@@ -51,8 +59,9 @@ docker run --rm --name aria-lean-server \
   --cap-drop=ALL --security-opt=no-new-privileges \
   -e LEAN_SERVER_MAX_REPLS=1 \
   -e LEAN_SERVER_MAX_REPL_MEM=64G \
-  -e LEAN_SERVER_MAX_WAIT=120 \
-  aria-kimina-lean:4.33.1
+  -e LEAN_SERVER_MAX_WAIT=10 \
+  -e 'LEAN_SERVER_INIT_REPLS={"import Mathlib":1}' \
+  aria-kimina-lean:4.33.1-verifier-v1
 ```
 
 The service listens at `http://127.0.0.1:8000`. Restrict access to your own worker pods or trusted local clients; Lean source is untrusted code. The resource values above are starting points, not throughput estimates.
@@ -66,7 +75,7 @@ From another terminal:
 ```bash
 curl -sS -X POST http://127.0.0.1:8000/verify \
   -H "Content-Type: application/json" \
-  -d '{"codes":[{"custom_id":"smoke","proof":"import Mathlib\ntheorem smoke : 1 + 1 = 2 := by norm_num"}],"infotree_type":"original"}'
+  -d '{"codes":[{"custom_id":"smoke","proof":"import Mathlib\ntheorem smoke : 1 + 1 = 2 := by norm_num"}]}'
 ```
 
 For the runner in this repo:
@@ -106,3 +115,21 @@ Important: the prompt/agent must **only fill permitted placeholders** in the fix
 ## 6. Kubernetes deployment
 
 For EIDF, run this image as a separate **CPU-only Kueue Job and ClusterIP Service**; do not put it inside each GPU inference pod. The recipes are [`deploy/eidf/kimina-verifier.yaml`](../deploy/eidf/kimina-verifier.yaml) (agent tool calls, with how to size it for the requested concurrency) and [`deploy/eidf/kimina-grader.yaml`](../deploy/eidf/kimina-grader.yaml) (the Grader's own instance); see the [EIDF runbook](../deploy/eidf/README.md). Allocate CPU/memory limits, cap REPL concurrency, do not expose the service publicly, and use a namespace network policy. Change `LEAN_SERVER_URL` to your internal service address (for example `http://lean-server:8000`). Record CPU utilization, Lean queue/wait time, requests, errors, timeouts, and total verification time separately from GPU inference metrics.
+
+## Verifier deadlines, readiness and replay
+
+The diagnostic settings allow 10 s for pool acquisition, 120 s total for starting a REPL, loading its header and executing the candidate, 150 s for the HTTP client and 180 s for MCP. The verifier image patch starts a monotonic compilation deadline after acquisition. On a body or header timeout Kimina removes the worker from the pool, wakes a waiter and schedules the old process for closure. The next call can therefore include a cold Mathlib reload. Disconnecting a legacy `/verify` client does not itself cancel compilation. Server deadlines still apply after a disconnect.
+
+Use a freshly started verifier Job for each comparable run. Set the Mathlib count in `LEAN_SERVER_INIT_REPLS` equal to the per-pod pool size. Startup awaits header initialization (60 s per parallel import) before serving `/health`. An initialization failure fails startup. Successful responses carry the pool wait setting, configured headers and measured startup duration in `verifier_stats` in the raw artifact. The pod logs also report warm-up separately. A different import header or a timeout can require a replacement after readiness.
+
+Each Task attempt gets a fresh Harness runtime on its slot and a unique `attempt_id` in `tasks.jsonl`. Call summaries in `verifier-calls.jsonl` link to UTF-8 source, raw response when received and normalized diagnostics under `verifier-artifacts/<attempt_id>/<call_index>/`. Paths are relative to the original Run root, including when resume archives a summary. The model only has the verify tool. Keep the results volume off the verifier pod, where candidate Lean code runs. Match `call_id` to Kimina's snippet ID in server logs. An unavailable timing, including serialization time, is null.
+
+From the benchmark checkout with the package installed, run the following against a dedicated single-REPL pod with a 10 s pool wait. The probe prints one JSON record per call, including raw response, response body bytes and wall time. It forces a cold header, occupies the worker to exercise pool saturation, and immediately checks a valid proof after a compilation timeout. It then compares identical valid, failing and sorry proofs with trees off and on in alternating order. Use the recovery row's latency as the observation for that pod. If the deadline is missed, retain the JSONL and pod logs, correlate the call IDs and check the header reload, pod memory and initialization before using that pod for benchmarking.
+
+```bash
+python scripts/probe_lean_verifier.py --url http://localhost:8001 > verifier-probe.jsonl
+python scripts/probe_lean_verifier.py --url http://localhost:8001 \
+    --replay "$RUN/verifier-artifacts/$ATTEMPT/$CALL/candidate.lean" --timeout 120
+```
+
+The client contract tests run offline. Live response-size, latency and recovery measurements require the built verifier image.

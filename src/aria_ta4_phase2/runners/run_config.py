@@ -60,7 +60,8 @@ class RunConfig:
     token_cap: Optional[int] = _field(
         "Per-Task cap on generated tokens (reasoning + output, compaction included); null = off", None)
     # Agent settings. Sampling defaults follow Phase 1; set per model in its run config.
-    verify_lean_timeout_s: float = _field("Timeout of one verify_lean call; a timeout is a tool error", 60.0)
+    verify_lean_timeout_s: float = _field("Compilation budget across header and body", 120.0)
+    verify_lean_infotree: bool = _field("Request original information trees for verifier debugging", False)
     temperature: float = _field("Sampling temperature", 1.0)
     top_p: Optional[float] = _field("Sampling top_p; unset (null) leaves the engine default", None)
     seed_base: int = _field("Per-Task seed is seed_base + task index", 42)

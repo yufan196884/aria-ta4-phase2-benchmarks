@@ -16,6 +16,7 @@ cap, token cap and status; stopping one Task closes only its slot's runtime.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 import hashlib
@@ -27,6 +28,7 @@ import sys
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 from aria_ta4_phase2.agents import deepseek_harness_agent as harness_agent
 from aria_ta4_phase2.metrics.phase1_files import VERIFIER_CALL_LOG
@@ -38,6 +40,7 @@ from aria_ta4_phase2.serving import engine_telemetry
 from aria_ta4_phase2.serving.recording_proxy import RecordingProxy, Sampling
 from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import PROMPT_VERSION, build_task_message, prompt_sha256
+from aria_ta4_phase2.tools.verifier_artifacts import close_interrupted_calls
 
 HARNESS_PROVIDER = "glm-openai"  # provider name defined in the harness patch
 # Reasoning efforts the harness patch declares for GLM ("off" -> enable_thinking=false).
@@ -84,6 +87,9 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
         },
         "verify_lean": {
             "timeout_s": config.verify_lean_timeout_s,
+            "http_timeout_s": config.verify_lean_timeout_s + 30,
+            "mcp_timeout_s": config.verify_lean_timeout_s + 60,
+            "infotree": config.verify_lean_infotree,
             "on_timeout": "tool_error returned to the agent; the Task continues",
         },
         "sampling": {
@@ -138,7 +144,8 @@ def build_metadata(config: RunConfig, problems: list[Problem], started_at: datet
 
 
 def harness_environment(config: RunConfig, llm_base_url: str | None = None,
-                        verifier_call_log: Path | None = None, slot: int = 0) -> dict[str, str]:
+                        verifier_call_log: Path | None = None, slot: int = 0,
+                        task_id: str = "", attempt: str = "") -> dict[str, str]:
     """Environment variables the harness patch reads for endpoints and agent settings.
 
     ``llm_base_url`` is the recording proxy's address for this slot; it defaults to the endpoint itself.
@@ -151,6 +158,8 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "LLM_CONTEXT_WINDOW": str(config.context_window),
         "LEAN_SERVER_URL": config.verifier_url,
         "LEAN_TOOL_TIMEOUT_S": f"{config.verify_lean_timeout_s:g}",
+        "LEAN_HTTP_TIMEOUT_S": f"{config.verify_lean_timeout_s + 30:g}",
+        "LEAN_DEBUG_INFOTREE": str(config.verify_lean_infotree).lower(),
         "ARIA_PRESERVE_THINKING": "true" if config.preserve_thinking else "false",
         "ARIA_COMPACTION_THRESHOLD_RATIO": repr(config.compaction_threshold_ratio),
         "ARIA_COMPACTION_HEADROOM_TOKENS": str(config.compaction_headroom_tokens),
@@ -158,6 +167,8 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "ARIA_PYTHON_BIN": os.environ.get("ARIA_PYTHON_BIN", sys.executable),
         "ARIA_VERIFIER_CALL_LOG": str(Path(verifier_call_log).resolve()) if verifier_call_log else "",
         "ARIA_TASK_SLOT": str(slot),
+        "ARIA_TASK_ID": task_id,
+        "ARIA_ATTEMPT_ID": attempt,
     }
 
 
@@ -229,21 +240,28 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
     def slot_worker(slot: int, out: Any) -> None:
         nonlocal done
         try:
-            with _slot_agent(config, run_dir, workspace, proxy, slot, dsh_home) as agent:
-                while not stop.is_set():
-                    with lock:
-                        item = next(queue, None)
-                    if item is None:
-                        return
-                    index, problem = item
-                    record = _run_one_task(config, agent, proxy, slot, index, problem)
-                    record.update((extra_fields or {}).get(index, {}))
-                    with lock:
-                        out.write(json.dumps(record, ensure_ascii=False) + "\n")
-                        out.flush()
-                        counts[record["status"]] += 1
-                        done += 1
-                        print(f"[{done}/{len(items)}] {problem.problem_id}: {record['status']}", flush=True)
+            while not stop.is_set():
+                with lock:
+                    item = next(queue, None)
+                if item is None:
+                    return
+                index, problem = item
+                attempt = uuid4().hex
+                try:
+                    agent = _slot_agent(config, run_dir, workspace, proxy, slot, dsh_home,
+                                        problem.problem_id, attempt)
+                    with closing(agent):
+                        record = _run_one_task(config, agent, proxy, slot, index, problem)
+                finally:
+                    close_interrupted_calls(run_dir / VERIFIER_CALL_LOG, attempt)
+                record["attempt_id"] = attempt
+                record.update((extra_fields or {}).get(index, {}))
+                with lock:
+                    out.write(json.dumps(record, ensure_ascii=False) + "\n")
+                    out.flush()
+                    counts[record["status"]] += 1
+                    done += 1
+                    print(f"[{done}/{len(items)}] {problem.problem_id}: {record['status']}", flush=True)
         except BaseException as exc:  # re-raised in the main thread
             stop.set()
             with lock:
@@ -264,14 +282,16 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
 
 
 def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: RecordingProxy,
-                slot: int, dsh_home: Path | None = None) -> harness_agent.DeepSeekHarnessAgent:
+                slot: int, dsh_home: Path | None, task_id: str, attempt: str) -> harness_agent.DeepSeekHarnessAgent:
     """The Harness runtime of one concurrency slot: its own proxy route, session store and slot label."""
+    env = harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG,
+                              slot=slot, task_id=task_id, attempt=attempt)
     return harness_agent.DeepSeekHarnessAgent(
         provider=HARNESS_PROVIDER, model=config.model,
         workspace=workspace, dsh_home=(dsh_home or run_dir / "dsh-home") / f"slot-{slot}",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
         reasoning_effort=reasoning_effort(config),
-        env=harness_environment(config, proxy.base_url_for(slot), run_dir / VERIFIER_CALL_LOG, slot=slot),
+        env=env,
     )
 
 
