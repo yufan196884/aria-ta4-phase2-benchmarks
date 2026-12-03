@@ -174,6 +174,7 @@ def register_trusted_tools(server, files):
 
     def logged(name, fn):
         tic = time.perf_counter()
+        result = {"status": "tool_error"}
         try:
             result = fn()
             return {"status": "ok", **result}
