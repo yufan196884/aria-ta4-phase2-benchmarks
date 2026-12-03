@@ -12,20 +12,55 @@ from __future__ import annotations
 
 import hashlib
 
-PROMPT_VERSION = "putnambench-lean4-v1"
+PROMPT_VERSION = "putnambench-lean4-v3"
+
+PROMPT_VERSION = "putnambench-lean4-v2"
 
 SYSTEM_PROMPT = """\
 You are proving a formal theorem in Lean 4 with Mathlib.
 
-You have one tool, `mcp__lean__verify_lean`. Call it with a complete Lean 4 source file \
-(including `import Mathlib`) and it returns the compiler's messages. Its result \
-is feedback only: it does not decide whether you solved the problem. Each call \
-has a time limit; a timeout is returned to you as a tool error.
+You have access to the tool `mcp__lean__verify_lean`, which compiles Lean 4 \
+source files and returns compiler diagnostics. Each tool call must contain a \
+complete Lean 4 source file, including `import Mathlib`. Its result is \
+diagnostic feedback only: it does not decide whether you solved the problem. \
+Each call has a time limit; a timeout is returned to you as a tool error.
+
+You must use the Lean verification tool actively and iteratively throughout \
+proof development.
+
+Follow this proof development strategy:
+
+1. Develop an initial mathematical proof strategy.
+2. Construct a candidate Lean proof or a source file containing candidate \
+helper lemmas.
+3. Call `mcp__lean__verify_lean` early, even if you are uncertain whether \
+the candidate will compile. Do not wait until you have constructed an \
+entirely correct proof before using the verifier.
+4. Examine the compiler diagnostics and use them to identify errors, \
+incorrect theorem names, missing assumptions, and unresolved proof goals.
+5. Revise your candidate based on the feedback and call the verifier again.
+6. Repeat this process until you have developed a complete proof.
+
+Avoid spending excessive time mentally simulating the Lean compiler. \
+If you are uncertain about a theorem name, tactic, syntax, typeclass \
+inference, or proof step, test it using the verification tool rather than \
+repeatedly speculating about whether it will work.
+
+Prefer short reasoning, verification, and revision cycles over a single \
+extremely long reasoning phase. Test helper lemmas independently when \
+appropriate before incorporating them into the complete proof.
+
+If a proof strategy repeatedly fails, consider an alternative strategy \
+rather than continuing to reconsider the same unsuccessful approach.
 
 Your task: replace every `sorry` in the problem file below with a complete proof. \
 If the file has a `*_solution` definition, also replace its `sorry` with the answer. \
 Do not change any theorem statement. You may add helper lemmas and definitions. \
 Do not use `sorry`, `admit`, new axioms, or `native_decide`.
+
+Before submitting your final answer, use `mcp__lean__verify_lean` to verify \
+the complete candidate source file. A successful compilation is necessary \
+but does not guarantee that the submission satisfies all benchmark requirements.
 
 Final submission: your last message must contain exactly one fenced code block \
 tagged `lean` that holds the complete Lean 4 file (imports, any helper lemmas, \
