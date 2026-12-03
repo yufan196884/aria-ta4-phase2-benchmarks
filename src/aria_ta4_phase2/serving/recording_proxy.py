@@ -308,6 +308,21 @@ class RecordingProxy:
                 if task is None:  # outside a Task: forward unchanged
                     return body, parsed
                 out = request_usage_report(apply_sampling(parsed, task.sampling))
+                print(
+                    "[LLM REQUEST]",
+                    json.dumps({
+                        "model": out.get("model"),
+                        "tools": out.get("tools"),
+                        "tool_choice": out.get("tool_choice"),
+                        "chat_template_kwargs": out.get("chat_template_kwargs"),
+                        "max_tokens": out.get("max_tokens"),
+                        "max_completion_tokens": out.get("max_completion_tokens"),
+                        "message_roles": [
+                            m.get("role") for m in out.get("messages", [])
+                        ],
+                    }, indent=2),
+                    flush=True,
+                )
                 return json.dumps(out).encode("utf-8"), out
 
             def _relay(self, response: Any, status: int, observation: Optional[RequestObservation]) -> None:
