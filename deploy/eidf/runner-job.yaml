@@ -61,7 +61,7 @@ spec:
             - name: GITHUB_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: aria-github-token
+                  name: yufan-github-pat
                   key: token
             - name: PIP_NO_CACHE_DIR
               value: "1"
