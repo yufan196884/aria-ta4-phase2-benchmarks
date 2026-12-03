@@ -17,7 +17,7 @@ PROMPT_VERSION = "putnambench-lean4-v1"
 SYSTEM_PROMPT = """\
 You are proving a formal theorem in Lean 4 with Mathlib.
 
-You have one tool, `verify_lean`. Call it with a complete Lean 4 source file \
+You have one tool, `mcp__lean__verify_lean`. Call it with a complete Lean 4 source file \
 (including `import Mathlib`) and it returns the compiler's messages. Its result \
 is feedback only: it does not decide whether you solved the problem. Each call \
 has a time limit; a timeout is returned to you as a tool error.
