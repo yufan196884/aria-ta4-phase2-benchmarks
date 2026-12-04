@@ -66,6 +66,9 @@ class RunConfig:
     mathlib_revision: Optional[str] = _field("Exact Mathlib commit deployed on verifier", None)
     submission_verifier_url: Optional[str] = _field("Clean trusted online submission verifier endpoint", None)
     diagnostic_candidate_grading: bool = _field("Grade last pre-cap candidate separately", False)
+    lean_incremental_url: Optional[str] = _field(
+        "Optional incremental Lean session service (incremental-repl-v1) behind verify_file in file-edit "
+        "modes; null = off (stateless Kimina checks). Grading never uses it", None)
     # Task budget.
     wall_clock_cap_s: float = _field("Per-Task wall-clock cap in seconds; the Task stops when it is hit", 3600.0)
     token_cap: Optional[int] = _field(
@@ -97,6 +100,17 @@ class RunConfig:
                 raise ValueError("Submission verifier must be separate from interactive verifier")
             if not self.mathlib_source_root or not self.mathlib_revision:
                 raise ValueError("file-edit-v2 requires pinned Mathlib source and revision")
+        if self.lean_incremental_url is not None:
+            if not re.match(r"^https?://", self.lean_incremental_url):
+                raise ValueError("lean_incremental_url must be an http(s) URL (or null)")
+            if self.agent_mode not in ("file-edit-v1", "file-edit-v2"):
+                raise ValueError("lean_incremental_url needs a file-edit agent_mode (it serves verify_file)")
+            if self.verify_lean_infotree:
+                raise ValueError("lean_incremental_url does not return information trees; "
+                                 "set verify_lean_infotree false")
+            others = {u.rstrip("/") for u in (self.verifier_url, self.submission_verifier_url) if u}
+            if self.lean_incremental_url.rstrip("/") in others:
+                raise ValueError("lean_incremental_url must be a separate service from the stateless verifiers")
         for name in ("n", "accelerator_count", "concurrency", "context_window",
                      "max_output_tokens_per_request"):
             if getattr(self, name) < 1:

@@ -15,7 +15,7 @@ import re
 import time
 from typing import Any, Optional
 
-from aria_ta4_phase2.serving.lean_client import KiminaLeanClient, LeanServerError
+from aria_ta4_phase2.serving.lean_client import IncrementalLeanClient, KiminaLeanClient, LeanServerError
 from aria_ta4_phase2.tools.verifier_artifacts import begin_call, finish_call
 from aria_ta4_phase2.tools.task_workspace import WorkspaceFiles
 
@@ -118,8 +118,22 @@ def verify_lean_code(code: str, client: KiminaLeanClient | None = None,
     return result
 
 
+def incremental_client() -> Optional[IncrementalLeanClient]:
+    """The attempt's incremental session client when ARIA_LEAN_INCREMENTAL_URL is set (else None).
+
+    Falls back to the stateless Kimina verifier at LEAN_SERVER_URL if the service is unavailable.
+    """
+    url = os.getenv("ARIA_LEAN_INCREMENTAL_URL")
+    if not url:
+        return None
+    compile_s = tool_timeout_s()
+    http_s = float(os.getenv("LEAN_HTTP_TIMEOUT_S", compile_s + 30))
+    return IncrementalLeanClient(url, timeout=compile_s, http_timeout=http_s,
+                                 fallback=KiminaLeanClient(timeout=compile_s, http_timeout=http_s))
+
+
 def register_file_tools(server: Any, files: WorkspaceFiles, call_log: str,
-                        client: KiminaLeanClient | None = None) -> None:
+                        client: KiminaLeanClient | IncrementalLeanClient | None = None) -> None:
     """Register only workspace-scoped tools; verification uses an immutable string snapshot."""
     def action(fn, *args):
         try:
@@ -244,11 +258,18 @@ def main() -> None:
         if not workspace or not log:
             raise ValueError("File tools require an attempt workspace and verifier log")
         files = WorkspaceFiles(Path(workspace))
-        register_file_tools(server, files, log)
+        client = incremental_client()
+        register_file_tools(server, files, log, client=client)
         if os.getenv("ARIA_AGENT_MODE") == "file-edit-v2":
             register_trusted_tools(server, files)
+    else:
+        client = None
 
-    server.run(transport="stdio")
+    try:
+        server.run(transport="stdio")
+    finally:
+        if client is not None:
+            client.close()  # kill this attempt's REPL; idle eviction covers a hard kill
 
 
 if __name__ == "__main__":

@@ -64,12 +64,25 @@ def finish_call(log: Path, record: dict, result: dict, raw: Any, elapsed: float)
     for key in ("lean_time_s", "queue_time_s", "header_time_s", "repl_id", "repl_reused"):
         if key in result:
             record[key] = result[key]
+    stats = _entry_stats(raw)
+    if stats.get("backend") or stats.get("fallback"):
+        # Additive fields, only for the optional incremental backend (stateless Kimina rows are unchanged).
+        record.update(verifier_backend=stats.get("backend"), verifier_fallback=stats.get("fallback"),
+                      restart_reason=stats.get("restart_reason"), cpu_s=stats.get("cpu_s"),
+                      rss_bytes=stats.get("rss_bytes"))
     write_json(path, {**record, "diagnostics": result})
     # Emit a single O_APPEND write per summary, including across slot processes.
     with log.open("ab", buffering=0) as stream:
         if flock is not None:
             flock(stream, LOCK_EX)
         stream.write((json.dumps(record) + "\n").encode())
+
+
+def _entry_stats(raw: Any) -> dict:
+    results = raw.get("results") if isinstance(raw, dict) else None
+    entry = results[0] if isinstance(results, list) and results and isinstance(results[0], dict) else {}
+    stats = entry.get("verifier_stats")
+    return stats if isinstance(stats, dict) else {}
 
 
 def close_interrupted_calls(log: Path, attempt: str) -> None:

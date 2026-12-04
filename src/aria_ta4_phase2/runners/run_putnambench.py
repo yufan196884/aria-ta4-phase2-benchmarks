@@ -107,6 +107,10 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
             "mcp_timeout_s": config.verify_lean_timeout_s + 60,
             "infotree": config.verify_lean_infotree,
             "on_timeout": "tool_error returned to the agent; the Task continues",
+            "backend": "incremental-repl-v1 (verify_file; other Lean tools stateless)"
+                       if config.lean_incremental_url else "kimina-stateless",
+            "incremental_fallback": "stateless verifier_url when the incremental service is unavailable"
+                                    if config.lean_incremental_url else None,
         },
         "sampling": {
             "temperature": config.temperature,
@@ -215,6 +219,7 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "ARIA_MATHLIB_REVISION": config.mathlib_revision or "",
         "ARIA_GRADER_CONFIG": str(DEFAULT_GRADER_CONFIG.resolve()),
         "ARIA_SUBMISSION_VERIFIER": config.submission_verifier_url or "",
+        "ARIA_LEAN_INCREMENTAL_URL": config.lean_incremental_url or "",
     }
 
 
