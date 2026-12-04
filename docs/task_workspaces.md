@@ -26,7 +26,8 @@ bounded to 16,000 UTF-8 bytes. Files are capped at 100,000 UTF-8 bytes.
 Insertions are before the specified line (line count + 1 appends); replacements
 require a unique exact match, including overlapping matches. Edits are atomic.
 Verification sends the full captured source to Kimina; it does not eliminate
-Lean re-elaboration. File tools are registered only in file-edit mode (the
+Lean re-elaboration (the optional incremental backend does, see
+[incremental_lean.md](incremental_lean.md)). File tools are registered only in file-edit mode (the
 MCP server's advertised tool set is the allowlist).
 
 Every task record reports `runtime_startup_s`, elapsed time for SDK startup

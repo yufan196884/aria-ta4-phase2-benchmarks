@@ -71,8 +71,12 @@ Lean verification HTTP adapter and a PutnamBench runner: one YAML run config (`c
 
 ## Lean 4 proof verification (PutnamBench)
 
-The PutnamBench runner uses a separate CPU-based Kimina Lean verification service, pinned to PutnamBench's Lean/Mathlib 4.33.1 environment. See [docs/lean_server.md](docs/lean_server.md) for Docker setup, verification requests, Kubernetes guidance and integrity checks. The adapter is in `src/aria_ta4_phase2/serving/lean_client.py`, and the transport smoke test is `scripts/smoke_lean.py`.
+The PutnamBench runner uses a separate CPU-based Kimina Lean verification service, pinned to PutnamBench's Lean/Mathlib 4.33.1 environment. See [docs/lean_server.md](docs/lean_server.md) for Docker setup, verification requests, Kubernetes guidance and integrity checks. Profiling of repeated elaboration and the optional, off-by-default incremental `verify_file` backend are in [docs/incremental_lean.md](docs/incremental_lean.md). The adapter is in `src/aria_ta4_phase2/serving/lean_client.py`, and the transport smoke test is `scripts/smoke_lean.py`.
 
 ## Running PutnamBench with DeepSeek Harness
 
 The CPU-side runner uses DeepSeek Harness with a custom model provider for vLLM/SGLang and a single MCP Lean tool forwarded to Kimina: see [docs/deepseek_harness.md](docs/deepseek_harness.md). Install `pip install -e '.[harness]'`, run `python -m unittest discover -s tests -v`, and follow the smoke-run walkthrough. Grade the finished Run with the [Grader](docs/grader.md), which also writes the [Phase 1 metrics files](docs/metrics.md), with cost and energy (see [docs/metrics.md](docs/metrics.md#cost-and-energy)).
+
+## Diagnostics and ablations
+
+The diagnostic run config (`configs/runs/putnambench_lean4_diagnostic.yaml`) and the A–E harness ablation plan (`configs/ablations/putnambench_diagnostic.yaml`, `scripts/plan_ablations.py`, `scripts/summarize_ablations.py`) are described in [docs/ablations.md](docs/ablations.md). No diagnostic or ablation Run has been performed yet; the frozen benchmark settings will be recorded there once they have.

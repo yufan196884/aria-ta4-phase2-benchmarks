@@ -1,0 +1,99 @@
+# PutnamBench diagnostic ablations (#46). Read by scripts/plan_ablations.py, which
+# writes one run config per variant and the exact commands, and refuses a plan
+# whose comparable variants differ in anything but their declared factors.
+#
+# Every variant overlays base_config with `overrides`. `factors` is what the
+# variant changes relative to `compare_to`; anything not listed must be
+# identical (model, hardware, engine, seeds, sampling, Task budget, Problems).
+version: 1
+base_config: configs/runs/putnambench_lean4_diagnostic.yaml
+
+# Frozen Problem sets: the runner always takes the first N Problems by ID, so a
+# set is N plus the IDs it must resolve to at the pinned PutnamBench commit.
+putnambench_commit: a635813f5edf297d928f9bd5ef8324a26bdde09c
+stages:
+  diagnostic:            # single-Task diagnostic first (variant B, then the others)
+    n: 1
+    problem_ids: [putnam_1962_a1]
+  ablation:              # representative set for the A-E comparison
+    n: 10
+    problem_ids: [putnam_1962_a1, putnam_1962_a2, putnam_1962_a3, putnam_1962_a4, putnam_1962_a5,
+                  putnam_1962_a6, putnam_1962_b1, putnam_1962_b2, putnam_1962_b3, putnam_1962_b5]
+
+# Grading: every variant is graded by the Grader at `grader_ref` with its mode's
+# versioned policy (legacy full-source for A/B, trusted-pre-cap-v1 for D/E,
+# file-edit snapshot for C). A is also graded by its own checkout; if the two
+# disagree, A is reported as not comparable.
+grader_ref: HEAD
+
+factor_levels:
+  verifier: {original: "unpatched Kimina, pre-#32 client (infotrees always on, HTTP wait = compile budget)",
+             fixed: "patched verifier image + #32-#36 client fixes"}
+  workspace: {full_source: "full-source-v1: fenced final submission", persistent_files: "file-edit-v1"}
+  discovery: {"off": "no Mathlib tools", mathlib: "file-edit-v2 search/inspect/check tools"}
+  submission_policy: {final_reply: "legacy final reply / SUBMIT snapshot",
+                      trusted_pre_cap: "trusted-pre-cap-v1 submit_solution (file-edit-v2)"}
+  incremental: {"off": "stateless Kimina verify_file", "on": "incremental-repl-v1 verify_file"}
+
+variants:
+  A:
+    name: original
+    # Last commit before the verifier fixes (#49 merge 7a23310). Its run config
+    # schema predates later fields, so only fields it knows are written.
+    repo_ref: e20dd7e
+    verifier_image: aria-kimina-lean:4.33.1
+    levels: {verifier: original, workspace: full_source, discovery: "off",
+             submission_policy: final_reply, incremental: "off"}
+    overrides: {}
+    drop_fields: [deployment_manifest, continuous_usage_stats, agent_mode, mathlib_source_root,
+                  mathlib_revision, submission_verifier_url, diagnostic_candidate_grading,
+                  lean_incremental_url, verify_lean_infotree, max_tokens_continuations]
+  B:
+    name: verifier_fixes
+    repo_ref: HEAD
+    verifier_image: aria-kimina-lean:4.33.1-verifier-v1
+    compare_to: A
+    factors: [verifier]
+    levels: {verifier: fixed, workspace: full_source, discovery: "off",
+             submission_policy: final_reply, incremental: "off"}
+    overrides: {agent_mode: full-source-v1}
+  C:
+    name: persistent_files
+    repo_ref: HEAD
+    verifier_image: aria-kimina-lean:4.33.1-verifier-v1
+    compare_to: B
+    factors: [workspace]
+    levels: {verifier: fixed, workspace: persistent_files, discovery: "off",
+             submission_policy: final_reply, incremental: "off"}
+    overrides: {agent_mode: file-edit-v1}
+  D:
+    name: mathlib_discovery
+    repo_ref: HEAD
+    verifier_image: aria-kimina-lean:4.33.1-verifier-v1
+    compare_to: C
+    # file-edit-v2 bundles discovery with trusted submission; both are declared,
+    # so C->D is NOT a clean discovery-only comparison.
+    factors: [discovery, submission_policy]
+    levels: {verifier: fixed, workspace: persistent_files, discovery: mathlib,
+             submission_policy: trusted_pre_cap, incremental: "off"}
+    overrides:
+      agent_mode: file-edit-v2
+      mathlib_source_root: /mathlib4         # operator: read-only checkout on the runner
+      mathlib_revision: REQUIRED             # operator: exact 40-character commit deployed
+      submission_verifier_url: REQUIRED      # operator: clean submission verifier
+  E:
+    name: incremental_lean
+    repo_ref: HEAD
+    verifier_image: aria-kimina-lean:4.33.1-verifier-v1
+    compare_to: D
+    factors: [incremental]
+    # Optional (#45 is off by default): run only if the incremental service is deployed.
+    optional: true
+    levels: {verifier: fixed, workspace: persistent_files, discovery: mathlib,
+             submission_policy: trusted_pre_cap, incremental: "on"}
+    overrides:
+      agent_mode: file-edit-v2
+      mathlib_source_root: /mathlib4
+      mathlib_revision: REQUIRED
+      submission_verifier_url: REQUIRED
+      lean_incremental_url: REQUIRED         # operator: incremental_lean_server endpoint
