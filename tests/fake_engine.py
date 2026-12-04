@@ -28,23 +28,36 @@ def sse(chunks, usage=None):
     return b"".join(b"data: " + json.dumps(c).encode() + b"\n\n" for c in events) + b"data: [DONE]\n\n"
 
 
+USAGE_NO_CACHE = {"prompt_tokens": 10, "completion_tokens": 7}  # engine without prompt-tokens details
+USAGE_ZERO_CACHE = {**USAGE_NO_CACHE, "prompt_tokens_details": {"cached_tokens": 0}}
+TRICKLE_CHUNKS = 40  # token chunks a ``trickle`` stream sends, one every ``chunk_delay_s``
+
+
 class FakeEngine:
     """Records chat-completions bodies; streams when asked.
 
     Like vLLM and SGLang, the usage chunk is sent only when the request sets
-    ``stream_options.include_usage``. Model names select behaviour: ``slow``
+    ``stream_options.include_usage``, and with ``continuous_usage_stats`` every
+    chunk carries cumulative usage. Model names select behaviour: ``slow``
     waits for ``release``, ``missing`` returns 404, ``tool`` returns a
-    non-streaming tool call, and ``delay`` sleeps ``chunk_delay_s`` before each
-    streamed chunk (so prefill and decode times are measurable).
+    non-streaming tool call, ``delay`` sleeps ``chunk_delay_s`` before each
+    streamed chunk (so prefill and decode times are measurable), ``nocache``
+    and ``zerocache`` report usage without / with a zero cached-token count,
+    ``trickle`` streams ``TRICKLE_CHUNKS`` one-token chunks slowly (for client
+    disconnects), ``broken`` stops after two token chunks without ``[DONE]``
+    (the engine died), and ``length`` ends with ``finish_reason: length``.
     """
 
-    def __init__(self, chunk_delay_s=0.05, metrics=None, models=None):
+    def __init__(self, chunk_delay_s=0.05, metrics=None, models=None, version=None):
         """``metrics(k)`` is the Prometheus text of the k-th ``GET /metrics`` (0, 1, ...); ``models`` is the
         ``GET /v1/models`` reply. Without them, a GET echoes its path."""
         self.bodies = []
         self.metrics = metrics
         self.models = models
+        self.version = version  # ``GET /version`` reply, as vLLM serves it; None: echo the path
         self.scrapes = 0
+        self.trickle_finished = 0
+        self.trickle_aborted = 0
         self.release = threading.Event()
         self.chunk_delay_s = chunk_delay_s
         engine = self
@@ -56,6 +69,9 @@ class FakeEngine:
                 return
 
             def do_GET(self):
+                if self.path == "/version" and engine.version is not None:
+                    self._send(200, "application/json", json.dumps({"version": engine.version}).encode())
+                    return
                 if self.path == "/metrics" and engine.metrics is not None:
                     text = engine.metrics(engine.scrapes)
                     engine.scrapes += 1
@@ -76,8 +92,24 @@ class FakeEngine:
                     self._send(404, "application/json", b'{"error": "no such model"}')
                     return
                 if body.get("stream"):
-                    wants_usage = (body.get("stream_options") or {}).get("include_usage")
-                    data = sse(STREAM_CHUNKS, USAGE if wants_usage else None)
+                    options = body.get("stream_options") or {}
+                    wants_usage = options.get("include_usage")
+                    if model == "trickle":
+                        self._trickle(bool(options.get("continuous_usage_stats")), wants_usage)
+                        return
+                    if model == "broken":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        self.wfile.write(b"".join(b"data: " + json.dumps(c).encode() + b"\n\n"
+                                                  for c in STREAM_CHUNKS[1:3]))
+                        return  # connection closes: no usage, no [DONE]
+                    usage = {"nocache": USAGE_NO_CACHE, "zerocache": USAGE_ZERO_CACHE}.get(model, USAGE)
+                    chunks = STREAM_CHUNKS
+                    if model == "length":
+                        chunks = STREAM_CHUNKS[:3] + [{"choices": [{"index": 0, "delta": {"content": "cut"},
+                                                                    "finish_reason": "length"}]}]
+                    data = sse(chunks, usage if wants_usage else None)
                     if model == "delay":
                         self._stream_slowly(data)
                     else:
@@ -91,6 +123,24 @@ class FakeEngine:
                     ]
                 reply = {"choices": [{"index": 0, "message": message, "finish_reason": "stop"}], "usage": USAGE}
                 self._send(200, "application/json", json.dumps(reply).encode())
+
+            def _trickle(self, continuous, wants_usage):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                try:
+                    for i in range(1, TRICKLE_CHUNKS + 1):
+                        time.sleep(engine.chunk_delay_s)
+                        chunk = {"choices": [{"index": 0, "delta": {"content": "t"}}]}
+                        if continuous:
+                            chunk["usage"] = {"prompt_tokens": 10, "completion_tokens": i, "total_tokens": 10 + i}
+                        self.wfile.write(b"data: " + json.dumps(chunk).encode() + b"\n\n")
+                        self.wfile.flush()
+                    usage = {"prompt_tokens": 10, "completion_tokens": TRICKLE_CHUNKS}
+                    self.wfile.write(sse([], usage if wants_usage else None))
+                    engine.trickle_finished += 1
+                except (BrokenPipeError, ConnectionResetError):
+                    engine.trickle_aborted += 1  # the proxy closed the request: the engine stops generating
 
             def _stream_slowly(self, data):
                 self.send_response(200)

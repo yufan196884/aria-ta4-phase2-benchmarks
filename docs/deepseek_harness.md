@@ -50,9 +50,12 @@ Every Task ends with exactly one `status`:
 | `completed` | The agent finished on its own. Only these Tasks have a final submission for the Grader. |
 | `wall_clock_exhausted` | The wall-clock cap stopped the Task. |
 | `token_cap_exhausted` | The Task's generated tokens reached the token cap. |
+| `context_exhausted` | The Harness ended the session because the history no longer fit the context window (runtime error `CONTEXT_WINDOW_EXCEEDED`). A model/harness limitation, so a resume never re-runs it. See [compaction.md](compaction.md). |
 | `error` | An infrastructure failure, not a model failure: an exception from the Harness (crash, runtime that will not start, transport error) or a session the Harness ended with finish reason `error` (e.g. the serving engine kept returning 5xx, or the Verifier was unreachable). `error_type` and `error` hold the exception type and message (`HarnessFinishError` and the Harness diagnostic for a finish reason `error`). After an error the runtime is restarted for the next Task. |
 
-A model request still in flight when its Task was stopped is counted, if it completes at all, toward the stopped Task's usage, never toward the next Task's.
+A model request still in flight when its Task was stopped is counted, if it completes at all, toward the stopped Task's usage, never toward the next Task's. Its `detailed-results` row is flagged `finished_after_task_end`. The record's `usage` is a snapshot taken when the Task stopped, so it leaves such a request out, and nothing is counted twice. See [token accounting](metrics.md#token-accounting) for how cancelled requests count toward the token cap.
+
+Each record also has `limitation` (`null` when none). `max_tokens_finish` means the Harness ended a `completed` session because the last model request hit `max_output_tokens_per_request`. The pinned SDK then returns the truncated text and does not continue. `context_window_clamped` is the same ending, but the Harness had lowered that request's output limit because the history nearly filled the window. `context_window_exceeded` goes with status `context_exhausted`. See [compaction.md](compaction.md) for the observed SDK behaviour.
 
 ### Agent settings
 
@@ -72,8 +75,11 @@ Every agent-side setting is a run-config field with a documented default. All of
 | `compaction_threshold_ratio` | `0.8` | `dsh-compaction-basic` `thresholdRatio`. |
 | `compaction_headroom_tokens` | `65536` | `dsh-compaction-basic` `headroomTokens`. |
 | `compaction_retain_ratio` | `0.16` | `dsh-compaction-basic` `retainRatio`. |
+| `max_tokens_continuations` | `0` | After a `max-tokens` finish, send a fixed continuation message in the same session up to this many times, inside the Task budget ([compaction.md](compaction.md)). `0` keeps the baseline protocol. |
+| `continuous_usage_stats` | `false` | Ask the engine for cumulative usage on every streamed chunk, so cancelled requests' tokens are measured rather than estimated ([token accounting](metrics.md#token-accounting)). |
+| `deployment_manifest` | `null` | Deployment manifest (image digests, serving args, model revision) recorded in `metadata.json` `provenance`, e.g. `deploy/eidf/pins.yaml`. |
 
-Compaction is always on (`auto: true`). It starts at `min(threshold_ratio × context_window, context_window − max_output_tokens_per_request − headroom_tokens)`, which is 838,860 tokens with the defaults. The Harness agent loop has no turn or step limit, and the patch does not add one.
+Compaction is configured on (`auto: true`), but with the pinned SDK it was **not observed to trigger** in the [diagnostic](compaction.md). Near the window the runtime lowers the output limit instead. Configured, it starts at `min(threshold_ratio × context_window, context_window − max_output_tokens_per_request − headroom_tokens)`, which is 838,860 tokens with the defaults. The Harness agent loop has no turn or step limit, and the patch does not add one.
 
 **Sampling.** DeepSeek Harness has no setting for temperature, `top_p` or seed. The runner's [recording proxy](#recording-proxy) (`src/aria_ta4_phase2/serving/recording_proxy.py`), which the Harness calls instead of `llm_base_url`, adds them. The proxy writes the Run's `temperature`, `top_p` (removed when unset) and the current Task's seed into every `/chat/completions` request, compaction requests included, and forwards everything else unchanged. It also copies a replayed assistant message's `reasoning` field to `reasoning_content` (the field GLM chat templates read) when that field is empty. Per Task, it adds up the engine-reported `usage` of successful requests into the record's `usage` field: `output_tokens` is `completion_tokens`, which on vLLM and SGLang includes reasoning tokens.
 
@@ -99,7 +105,7 @@ Phase 1 fields, with Phase 1 definitions:
 
 The timing fields are `null` when no token was streamed (a non-streaming or failed request).
 
-New fields: `problem_id`, `request_kind` (`agent` or `compaction`), `http_status` (502 if the engine was unreachable, with `error`), `streamed`, `request_started_at`, `first_token_at`, `request_ended_at` (UTC, ISO 8601), `request_latency_s`, `reasoning_tokens` (null if not reported), `usage_reported`, `finish_reason`, and `client_disconnected` (the Harness dropped the connection, e.g. at the wall-clock cap; such a request is not added to the Task's `usage`). A request is `compaction` when its final user message is the `dsh-compaction-basic` summarisation directive ("You are now acting as a compaction engine…"); compaction requests count toward TTFT but are tagged.
+New fields: `problem_id`, `request_kind` (`agent` or `compaction`), `http_status` (502 if the engine was unreachable, with `error`), `streamed`, `request_started_at`, `first_token_at`, `request_ended_at` (UTC, ISO 8601), `request_latency_s`, `reasoning_tokens` (null if not reported), `usage_reported`, `finish_reason`, `client_disconnected` (the Harness dropped the connection, e.g. at the wall-clock cap), and the token-accounting fields `request_outcome`, `usage_status`, `estimated_output_tokens`, `cached_tokens_reported`, `requested_max_tokens` and `finished_after_task_end` ([token accounting](metrics.md#token-accounting)). A cancelled request's tokens are kept apart from completed requests' tokens in the Task's `usage`, as `cancelled_output_tokens_measured` or `cancelled_output_tokens_estimated`. A request is `compaction` when its final user message is the `dsh-compaction-basic` summarisation directive ("You are now acting as a compaction engine…"); compaction requests count toward TTFT but are tagged.
 
 Each concurrency slot calls the proxy on its own route, `http://127.0.0.1:<port>/slot/<k>/v1`, and the proxy holds one active Task per slot. So with several Tasks running at once, every request is still attributed to its own Task, gets that Task's seed and counts toward that Task's token cap only.
 
@@ -119,7 +125,7 @@ The Problem selection is the first `n` of the 672 Lean 4 Problems sorted by prob
 
 Results go to `results/<model>/putnambench-<language>/<accelerator>-x-<count>/<engine>/concurrency-<c>/<timestamp>/`. The runner refuses to overwrite an existing Run directory. Outputs:
 
-- `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs
+- `metadata.json`: fully resolved config, derived agent settings, PutnamBench commit, prompt version and hash, harness patch hash, Problem IDs, and `provenance`: code commit, Lean toolchain and Mathlib revision, Harness SDK and MCP versions, the engine-reported version and served model (`GET /version`, `/v1/models`), and the deployment manifest. Unavailable values are recorded with the reason (see [deploy/eidf/README.md](../deploy/eidf/README.md#pinned-artifacts-and-run-provenance))
 - `tasks.jsonl`: one record per Task, in task-index order (problem ID, seed, concurrency `slot`, status `completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`, `started_at` and `ended_at` (UTC, ISO 8601), wall time, `error_type` and `error` for `error`, final response and finish reason when the session returned, engine-reported token usage; `solved` is null until the [Grader](grader.md) adds `solved`, `eval_passed`, `eval_score` and `eval_details`)
 - `detailed-results_putnambench-<language>_<YYYYMMDD_HHMMSS>.jsonl`: one row per model request (see [Recording proxy](#recording-proxy)); its name is also in `metadata.json` as `detailed_results_file`
 - `verifier-calls.jsonl`: one line per `verify_lean` call that reached the Verifier (start time, latency, tool status), written by the Lean MCP tool; its name is in `metadata.json` as `verifier_call_log`

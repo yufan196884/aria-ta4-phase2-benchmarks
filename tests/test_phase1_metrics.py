@@ -176,11 +176,16 @@ class FormulaTests(unittest.TestCase):
     def test_putnam_additions(self):
         extras = self.m["putnambench"]
         self.assertEqual(extras["status_counts"],
-                         {"completed": 2, "wall_clock_exhausted": 0, "token_cap_exhausted": 0, "error": 1})
-        self.assertEqual(extras["requests_by_kind"], {
+                         {"completed": 2, "wall_clock_exhausted": 0, "token_cap_exhausted": 0, "context_exhausted": 0, "error": 1})
+        tokens = {kind: {k: split[k] for k in ("requests", "input_tokens", "output_tokens")}
+                  for kind, split in extras["requests_by_kind"].items()}
+        self.assertEqual(tokens, {
             "agent": {"requests": 3, "input_tokens": 600, "output_tokens": 140},
             "compaction": {"requests": 1, "input_tokens": 500, "output_tokens": 60},
         })
+        # Compaction expenditure is also reported as latency and failures, exactly once per request.
+        for key in ("request_latency_s", "failed_requests", "cancelled_requests", "estimated_output_tokens"):
+            self.assertIn(key, extras["requests_by_kind"]["compaction"])
         self.assertEqual(extras["grader_reason_counts"], {"compile_error": 1, "no_submission": 1, "solved": 1})
         self.assertEqual(extras["peak_task_concurrency"], 1)
         self.assertEqual(extras["peak_simultaneous_model_requests"], 1)

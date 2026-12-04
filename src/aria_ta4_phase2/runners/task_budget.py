@@ -14,6 +14,10 @@ Statuses:
 - ``completed``: the agent finished on its own.
 - ``wall_clock_exhausted``: the wall-clock cap stopped the Task.
 - ``token_cap_exhausted``: the Task's generated tokens reached the token cap.
+- ``context_exhausted``: the Harness ended the session because the history no
+  longer fit the context window (runtime error ``CONTEXT_WINDOW_EXCEEDED``).
+  A model/harness limitation, not an infrastructure failure, so never retried.
+  Set by the runner from the Harness result, not by :func:`run_with_task_budget`.
 - ``error``: an infrastructure failure (serving-engine 5xx, Harness crash,
   unreachable Verifier, ...), not a model failure. ``error_type`` and
   ``error`` say what went wrong.
@@ -29,8 +33,9 @@ from typing import Any, Callable, Generic, Optional, TypeVar
 COMPLETED = "completed"
 WALL_CLOCK_EXHAUSTED = "wall_clock_exhausted"
 TOKEN_CAP_EXHAUSTED = "token_cap_exhausted"
+CONTEXT_EXHAUSTED = "context_exhausted"
 ERROR = "error"
-TASK_STATUSES = (COMPLETED, WALL_CLOCK_EXHAUSTED, TOKEN_CAP_EXHAUSTED, ERROR)
+TASK_STATUSES = (COMPLETED, WALL_CLOCK_EXHAUSTED, TOKEN_CAP_EXHAUSTED, CONTEXT_EXHAUSTED, ERROR)
 
 # After an abort, how long to wait for the stopped session to unwind before moving on.
 ABORT_GRACE_S = 30.0

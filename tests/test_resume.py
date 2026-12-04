@@ -102,7 +102,7 @@ class ResumeTests(RunTestCase):
         self.assertEqual(summary["sessions"][0]["wall_time_s"], first_wall)
         self.assertAlmostEqual(summary["wall_time_s"], sum(s["wall_time_s"] for s in summary["sessions"]))
         self.assertEqual(summary["status_counts"],
-                         {"completed": 2, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "error": 0})
+                         {"completed": 2, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "context_exhausted": 0, "error": 0})
         self.assertEqual((summary["tasks"], summary["retry_count"]), (3, 1))
 
     def test_nothing_to_resume(self):

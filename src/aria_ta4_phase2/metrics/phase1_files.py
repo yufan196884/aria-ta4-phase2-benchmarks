@@ -30,6 +30,7 @@ from typing import Any, Optional
 from aria_ta4_phase2.metrics.aggregator import (
     AGENTCAP_COMMIT, METRIC_DEFINITIONS, TaskTotals, compute_metrics, task_totals,
 )
+from aria_ta4_phase2.runners.provenance import observed_engine_version
 from aria_ta4_phase2.serving import engine_telemetry
 
 DETAILED_PREFIX = "detailed-results_"
@@ -63,12 +64,17 @@ def phase1_paths(run_dir: Path, metadata: dict[str, Any]) -> dict[str, Path]:
     }
 
 
-def hardware_section(config: dict[str, Any]) -> dict[str, Any]:
+def engine_version(run_meta: dict[str, Any]) -> Optional[str]:
+    """The run config's ``engine_version`` label, else the version the engine reported at Run start."""
+    return run_meta["config"].get("engine_version") or observed_engine_version(run_meta.get("provenance"))
+
+
+def hardware_section(config: dict[str, Any], version: Optional[str] = None) -> dict[str, Any]:
     """Phase 1 ``metrics_.hardware``; utilisation fields stay empty, as in Phase 1."""
     return {
         "gpu_type": config["accelerator"],
         "num_gpus": config["accelerator_count"],
-        f"{config['engine']}_version": config.get("engine_version"),
+        f"{config['engine']}_version": version if version is not None else config.get("engine_version"),
         "avg_gpu_utilization_pct": "",
         "peak_gpu_memory_used_mb": "",
         "avg_cpu_utilization_pct": "",
@@ -93,7 +99,7 @@ def build_phase1_metadata(run_meta: dict[str, Any], metrics: dict[str, Any], suf
         },
         "system_environment": {
             "inference_engine": config["engine"],
-            f"{config['engine']}_version": config.get("engine_version"),
+            f"{config['engine']}_version": engine_version(run_meta),
             "is_local": True,
             "dataset": f"putnambench_{config['language']}",
             "num_examples": extras["num_tasks"],
@@ -125,6 +131,7 @@ def build_phase1_metadata(run_meta: dict[str, Any], metrics: dict[str, Any], suf
                         for r in run_meta.get("resumes", [])],
             "started_at": run_meta.get("started_at"),
             "engine_telemetry": run_meta.get("engine_telemetry"),
+            "provenance": run_meta.get("provenance"),
             "run_config": config,
             "agentcap_formulas_commit": AGENTCAP_COMMIT,
         },
@@ -162,6 +169,8 @@ def output_data_row(record: dict[str, Any], totals: TaskTotals) -> dict[str, Any
         "requests_by_kind": totals.by_kind,
         "failed_requests": totals.failed_requests,
         "retries": int(record.get("retries") or 0),
+        "token_accounting": totals.accounting(),
+        "limitation": record.get("limitation"),
     }
     for key in ("submitted_solution", "reference_solution"):
         if key in record:
@@ -201,7 +210,7 @@ def write_phase1_files(run_dir: Path) -> dict[str, Path]:
     metrics = compute_metrics(
         n=n, records=records, rows=rows,
         wall_time_s=float(_read_json(summary_path)["wall_time_s"]),
-        eval_judge=eval_judge, hardware=hardware_section(config),
+        eval_judge=eval_judge, hardware=hardware_section(config, engine_version(run_meta)),
         verifier_calls=verifier_calls, requested_concurrency=config["concurrency"],
         rent_usd_per_gpu_hour=config.get("rent_usd_per_gpu_hour"),
     )

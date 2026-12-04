@@ -14,6 +14,29 @@ Row fields follow Phase 1 (TEASBench ``detailed-results``)::
 Token counts come from the serving engine's ``usage`` report (vLLM and SGLang
 count reasoning tokens in ``completion_tokens``). The timing fields are
 ``None`` when there was no streamed token (non-streaming or failed request).
+
+Token-accounting provenance (Phase 2 additions; the Phase 1 fields keep their
+meaning, so ``output_tokens`` and ``cached_tokens`` stay engine-reported
+integers, 0 when the engine reported nothing):
+
+- ``request_outcome``: ``completed`` (the response ended normally),
+  ``cancelled`` (the client went away, or the upstream stream broke, after the
+  request was sent) or ``failed`` (an HTTP error, or the engine was unreachable).
+- ``usage_status``: ``exact`` (the engine's usage report for a completed
+  request), ``partial`` (the latest engine usage report of a cancelled request:
+  measured, but possibly short of what the engine generated before it stopped),
+  ``estimated`` (a cancelled request with no engine usage: generated tokens are
+  estimated by counting streamed token-bearing chunks, see
+  ``estimated_output_tokens``) or ``missing`` (no usage and nothing to estimate
+  from).
+- ``cached_tokens_reported``: whether the engine reported
+  ``prompt_tokens_details.cached_tokens`` at all. ``cached_tokens: 0`` with
+  ``cached_tokens_reported: false`` means *unknown*, not a cache miss; vLLM
+  only reports it with ``--enable-prompt-tokens-details``.
+
+Usage chunks are taken as cumulative: with ``continuous_usage_stats`` the
+engine repeats usage on every chunk, and only the latest one is kept, so late
+or repeated reports are never added twice.
 """
 from __future__ import annotations
 
@@ -22,6 +45,8 @@ import json
 from typing import Any, Optional
 
 AGENT = "agent"
+REQUEST_OUTCOMES = ("completed", "cancelled", "failed")
+USAGE_STATUSES = ("exact", "partial", "estimated", "missing")
 COMPACTION = "compaction"
 REQUEST_KINDS = (AGENT, COMPACTION)
 
@@ -45,6 +70,17 @@ def request_kind(body: Any) -> str:
     return COMPACTION if _text(last.get("content")).lstrip().startswith(COMPACTION_MARKER) else AGENT
 
 
+def requested_max_tokens(body: Any) -> Optional[int]:
+    """The request's output limit (``max_completion_tokens``, else ``max_tokens``), if it set one."""
+    if not isinstance(body, dict):
+        return None
+    for key in ("max_completion_tokens", "max_tokens"):
+        value = body.get(key)
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
 def _text(content: Any) -> str:
     if isinstance(content, str):
         return content
@@ -62,14 +98,18 @@ class RequestObservation:
     durations do not jump with the system clock.
     """
 
-    def __init__(self, *, kind: str, streamed: bool, started_at: datetime, tic: float):
+    def __init__(self, *, kind: str, streamed: bool, started_at: datetime, tic: float,
+                 requested_max_tokens: Optional[int] = None):
         self.kind = kind
+        self.requested_max_tokens = requested_max_tokens
         self.streamed = streamed
         self.started_at = started_at
         self.tic = tic
         self.first_token: Optional[float] = None
         self.usage: Optional[dict[str, Any]] = None
         self.finish_reason: Optional[str] = None
+        self.token_chunks = 0  # streamed chunks carrying generated tokens (the cancelled-request estimate)
+        self.stream_done = False  # the ``[DONE]`` sentinel arrived
         self._tool_calls: set[tuple[int, Any]] = set()
 
     def observe_sse_line(self, line: bytes, now: float) -> None:
@@ -77,7 +117,10 @@ class RequestObservation:
         if not line.startswith(b"data:"):
             return
         payload = line[5:].strip()
-        if not payload or payload == b"[DONE]":
+        if payload == b"[DONE]":
+            self.stream_done = True
+            return
+        if not payload:
             return
         try:
             chunk = json.loads(payload)
@@ -92,8 +135,10 @@ class RequestObservation:
                 continue
             delta = choice.get("delta")
             if isinstance(delta, dict):
-                if self.first_token is None and any(delta.get(f) for f in _TOKEN_DELTA_FIELDS):
-                    self.first_token = now
+                if any(delta.get(f) for f in _TOKEN_DELTA_FIELDS):
+                    self.token_chunks += 1
+                    if self.first_token is None:
+                        self.first_token = now
                 self._add_tool_calls(choice.get("index", 0), delta.get("tool_calls"), streamed=True)
             if choice.get("finish_reason"):
                 self.finish_reason = choice["finish_reason"]
@@ -133,13 +178,34 @@ class RequestObservation:
                 key = position
             self._tool_calls.add((choice_index, key))
 
+    def outcome(self, *, http_status: int, client_disconnected: bool = False,
+                upstream_broken: bool = False) -> str:
+        """``completed``, ``cancelled`` or ``failed`` (see the module docstring)."""
+        if http_status != 200:
+            return "failed"
+        if client_disconnected or upstream_broken:
+            return "cancelled"
+        return "completed"
+
+    def usage_status(self, outcome: str) -> str:
+        if outcome == "completed":
+            return "exact" if self.usage is not None else "missing"
+        if outcome == "cancelled":
+            if self.usage is not None:
+                return "partial"
+            return "estimated" if self.token_chunks else "missing"
+        return "missing" if self.usage is None else "partial"
+
     def row(self, *, ended: float, http_status: int, client_disconnected: bool = False,
-            error: Optional[str] = None) -> dict[str, Any]:
+            error: Optional[str] = None, upstream_broken: bool = False) -> dict[str, Any]:
         """The ``detailed-results`` fields (without ``example_index``/``request_index``)."""
         usage = self.usage or {}
         output_tokens = int(usage.get("completion_tokens") or 0)
         prompt_details = usage.get("prompt_tokens_details")
         cached = prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
+        outcome = self.outcome(http_status=http_status, client_disconnected=client_disconnected,
+                               upstream_broken=upstream_broken)
+        usage_status = self.usage_status(outcome)
         completion_details = usage.get("completion_tokens_details")
         reasoning = completion_details.get("reasoning_tokens") if isinstance(completion_details, dict) else None
 
@@ -172,6 +238,13 @@ class RequestObservation:
             "usage_reported": self.usage is not None,
             "finish_reason": self.finish_reason,
             "client_disconnected": client_disconnected,
+            # The output limit the Harness sent; it lowers it when the history nearly fills the window.
+            "requested_max_tokens": self.requested_max_tokens,
+            "request_outcome": outcome,
+            "usage_status": usage_status,
+            # Chunk-count estimate of generated tokens; only for a cancelled request without engine usage.
+            "estimated_output_tokens": self.token_chunks if usage_status == "estimated" else None,
+            "cached_tokens_reported": cached is not None,
         }
         if error is not None:
             row["error"] = error

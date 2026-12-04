@@ -3,7 +3,7 @@
 #
 # Namespace:         eidf230ns
 # Local weights:     /llm-cache-pvc/models/zai-org/GLM-5.3-Flash
-# Image:             vllm/vllm-openai:nightly (must include GLM5Next support)
+# Image:             vllm/vllm-openai nightly 3d7020db, pinned by digest (pins.yaml)
 # Hardware:          8 x NVIDIA H100 80GB on ONE node; tensor parallel = 8
 # Max context:       1,048,576 tokens (--max-model-len 1048576), subject to
 #                    vLLM reserving enough KV cache at startup. The run
@@ -21,8 +21,11 @@
 #
 # This is a Kubernetes Job like the existing GPT-OSS server, not a Deployment.
 # The Job remains active while vLLM is serving. Kubernetes/Kueue must admit
-# all eight H100s on the same node. In production, pin a validated image digest
-# instead of relying on a mutable nightly tag.
+# all eight H100s on the same node. The image is pinned by digest and listed,
+# with these args, in deploy/eidf/pins.yaml (the tests keep them in sync).
+# --enable-prompt-tokens-details makes vLLM report
+# usage.prompt_tokens_details.cached_tokens (prefix-cache hits); without it the
+# cached-token count is unavailable, not zero (docs/metrics.md).
 # =============================================================================
 
 apiVersion: v1
@@ -69,8 +72,9 @@ spec:
       containers:
         - name: vllm-glm53-flash
           # Requires native GLM5Next and compatible FlashInfer sparse-MLA support.
-          image: vllm/vllm-openai:nightly
-          imagePullPolicy: Always
+          # Immutable: the nightly of 2026-12-03 (commit 3d7020db), by digest.
+          image: vllm/vllm-openai:nightly-3d7020db2ea8e435eee38150c48bb758d9e34749@sha256:4d062f862c8e905f99e5a0927d2833d042982e39e0ae2287b50e2500d0532cca
+          imagePullPolicy: IfNotPresent
 
           # Explicit command avoids relying on the image's default entrypoint.
           command:
@@ -117,6 +121,8 @@ spec:
             - "8192"
             - --enable-chunked-prefill
             - --enable-prefix-caching
+            # Report cached prompt tokens in usage (prompt_tokens_details).
+            - --enable-prompt-tokens-details
 
             # vLLM recipe recommends disabling FlashInfer auto-tuning for this
             # model. H100/Hopper: leave KV cache at default (not FP8).

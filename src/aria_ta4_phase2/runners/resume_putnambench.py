@@ -56,7 +56,8 @@ from aria_ta4_phase2.tasks.putnambench import Problem, select_problems
 from aria_ta4_phase2.tasks.putnambench_prompt import task_prompt_version, task_prompt_hash
 
 # Task statuses that are final: a resume never re-runs these Tasks.
-KEPT_STATUSES = (task_budget.COMPLETED, task_budget.WALL_CLOCK_EXHAUSTED, task_budget.TOKEN_CAP_EXHAUSTED)
+KEPT_STATUSES = (task_budget.COMPLETED, task_budget.WALL_CLOCK_EXHAUSTED, task_budget.TOKEN_CAP_EXHAUSTED,
+                 task_budget.CONTEXT_EXHAUSTED)
 SUPERSEDED_DIR = "superseded"
 # Run-level files a resume makes stale; they are moved aside, not deleted.
 STALE_FILES = ("run_summary.json", "grading.json")
@@ -339,6 +340,8 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
         "llm_base_url": config.llm_base_url,
         "verifier_url": config.verifier_url,
         "engine_metrics_url": config.engine_metrics_url,
+        # The endpoints may have moved: record what this session actually ran against.
+        "provenance": run_putnambench.run_provenance(config, metadata.get("putnambench_commit")),
         "superseded_dir": str(archive.relative_to(run_dir)),
         "sessions_before": sessions,
         "pending_retries": {str(i): fields for i, fields in extra.items()},  # dropped once the resume ends
@@ -357,7 +360,8 @@ def resume(run_dir: Path, llm_base_url: Optional[str] = None, verifier_url: Opti
         workspace = run_dir / "workspace"
         workspace.mkdir(exist_ok=True)
         with engine_telemetry.session_recorder(config, run_dir, f"resume-{number}"), \
-                RecordingProxy(config.llm_base_url, detailed_results_path=detailed_path) as proxy:
+                RecordingProxy(config.llm_base_url, detailed_results_path=detailed_path,
+                               continuous_usage_stats=config.continuous_usage_stats) as proxy:
             run_putnambench._run_tasks(
                 config, [(i, problems[i]) for i in todo], run_dir, workspace, proxy,
                 dsh_home=run_dir / "dsh-home" / f"resume-{number}", append=True, extra_fields=extra)

@@ -254,8 +254,10 @@ class ProxyTests(unittest.TestCase):
         self.engine.release.set()
         sender.join(10)
         self.assertEqual(self.proxy.end_task().requests, 0)
-        self.assertEqual(stopped.requests, 1)  # arrived after the record was taken
-        self.assertEqual([r["example_index"] for r in self.rows()], [0])
+        self.assertEqual(stopped.requests, 0)  # a snapshot: the late request is not added to it afterwards
+        rows = self.rows()
+        self.assertEqual([r["example_index"] for r in rows], [0])
+        self.assertTrue(rows[0]["finished_after_task_end"])  # the row is the complete record
 
     def test_upstream_error_status_is_relayed_and_recorded(self):
         self.proxy.begin_task(Sampling(1.0, None, 0), example_index=0)

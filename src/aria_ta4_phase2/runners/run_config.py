@@ -50,6 +50,12 @@ class RunConfig:
         "Serving-engine Prometheus endpoint, e.g. http://host:8000/metrics; null = no snapshots", None)
     engine_metrics_interval_s: Optional[float] = _field(
         "Also snapshot the engine metrics every this many seconds; null = only before and after", None)
+    deployment_manifest: Optional[str] = _field(
+        "Deployment manifest (image digests, serving args, model revision) recorded in the Run "
+        "provenance, e.g. deploy/<platform>/pins.yaml; null = not recorded", None)
+    continuous_usage_stats: bool = _field(
+        "Ask the engine for cumulative usage on every streamed chunk, so a cancelled request's tokens are "
+        "measured rather than estimated (changes the chunks the Harness sees)", False)
     context_window: int = _field("Context window in tokens (matches --max-model-len)", 1_048_576)
     max_output_tokens_per_request: int = _field("Max output tokens per model request", 8192)
     results_root: str = _field("Root directory for Run directories", "results")
@@ -75,6 +81,10 @@ class RunConfig:
     compaction_threshold_ratio: float = _field("Compact when context exceeds this fraction of the window", 0.8)
     compaction_headroom_tokens: int = _field("Extra headroom below the window before compaction", 65536)
     compaction_retain_ratio: float = _field("Recent context kept after compaction, as a window fraction", 0.16)
+    max_tokens_continuations: int = _field(
+        "When the Harness ends a session because a model request hit max_output_tokens_per_request "
+        "(finish reason max-tokens), send this many continuation messages in the same session, within the "
+        "Task budget; 0 = off (the Task records limitation max_tokens_finish)", 0)
 
     def validate(self) -> None:
         check_language(self.language)
@@ -106,6 +116,10 @@ class RunConfig:
         for name in ("compaction_threshold_ratio", "compaction_retain_ratio"):
             if not 0 < getattr(self, name) < 1:
                 raise ValueError(f"{name} must be in (0, 1)")
+        if self.max_tokens_continuations < 0:
+            raise ValueError("max_tokens_continuations must be non-negative")
+        if self.max_output_tokens_per_request >= self.context_window:
+            raise ValueError("max_output_tokens_per_request must be below context_window")
         if self.compaction_headroom_tokens < 0:
             raise ValueError("compaction_headroom_tokens must be non-negative")
         if self.compaction_threshold_tokens() <= 0:
