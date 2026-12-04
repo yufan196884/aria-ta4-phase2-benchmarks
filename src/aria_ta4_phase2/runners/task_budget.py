@@ -69,10 +69,13 @@ class TokenCapSignal:
     Task's generated tokens reach the token cap; wakes ``run_with_task_budget`` at once."""
 
     def __init__(self) -> None:
+        self.reached_at = None
         self._reached = threading.Event()
         self._wake = threading.Event()
 
     def reach(self) -> None:
+        if self.reached_at is None:
+            self.reached_at = time.monotonic()
         self._reached.set()
         self._wake.set()
 

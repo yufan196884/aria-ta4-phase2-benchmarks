@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import hashlib
 
-PROMPT_VERSION = "putnambench-lean4-v3"
-
 PROMPT_VERSION = "putnambench-lean4-v2"
 
 SYSTEM_PROMPT = """\
@@ -96,15 +94,44 @@ after verifying solution.lean; the controller will snapshot the file for the
 independent grader. No full source in the final message is needed.
 """
 
+TRUSTED_PROMPT_VERSION = "putnambench-lean4-file-edit-v2"
+TRUSTED_PROMPT = """Prove the original Lean 4 theorem already in solution.lean.
+Preserve the original theorem statement and fixed commands; fill all sorry
+placeholders, including any answer definition. You may add helper lemmas.
+Use mcp__lean__list_files and mcp__lean__read_file to inspect persistent files;
+use mcp__lean__replace_text, mcp__lean__insert_lines and mcp__lean__write_file
+for localized edits. Use scratch.lean for experiments and
+mcp__lean__verify_file or mcp__lean__verify_lean for early small checks and
+full candidate verification. Temporary sorry is for development only.
+Before reinventing substantial infrastructure, use mcp__lean__search_mathlib,
+mcp__lean__read_mathlib_source and mcp__lean__check_declaration to discover
+existing lemmas. Try exact?, apply?, rw?, simp?, #check and #print in scratch
+experiments. Isolate expensive tactics and reconsider repeatedly failing
+approaches; avoid unchanged retries unless a transient failure is suspected.
+No sorry, admit, unauthorized axioms, native_decide or other banned constructs
+in the final proof. Ordinary compiler feedback is not acceptance.
+Call mcp__lean__submit_solution after verifying the complete solution.lean.
+On rejection, use the diagnostics to continue editing within the budget.
+Only trusted acceptance is success; after acceptance reply briefly, without
+regenerating the file. Do not stop before acceptance while budget remains.
+"""
+
+
 def task_prompt_version(mode: str) -> str:
+    if mode == "file-edit-v2":
+        return TRUSTED_PROMPT_VERSION
     return FILE_EDIT_PROMPT_VERSION if mode == "file-edit-v1" else PROMPT_VERSION
 
 
 def task_prompt_hash(mode: str) -> str:
+    if mode == "file-edit-v2":
+        return hashlib.sha256((TRUSTED_PROMPT_VERSION + "\0" + TRUSTED_PROMPT).encode()).hexdigest()
     if mode == "file-edit-v1":
         return hashlib.sha256((FILE_EDIT_PROMPT_VERSION + "\0" + FILE_EDIT_PROMPT).encode()).hexdigest()
     return prompt_sha256()
 
 
 def task_message(problem_file: str, mode: str) -> str:
+    if mode == "file-edit-v2":
+        return TRUSTED_PROMPT
     return FILE_EDIT_PROMPT if mode == "file-edit-v1" else build_task_message(problem_file)

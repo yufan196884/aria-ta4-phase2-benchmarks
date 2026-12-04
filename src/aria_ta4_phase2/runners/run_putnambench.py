@@ -43,6 +43,9 @@ from aria_ta4_phase2.tasks.putnambench_prompt import task_message, task_prompt_v
 from aria_ta4_phase2.tools.task_workspace import initialize_workspace, atomic_write, WorkspaceFiles
 from aria_ta4_phase2.tools.verifier_artifacts import close_interrupted_calls
 
+from aria_ta4_phase2.tools.trusted_submission import SubmissionStore, POLICY, MODE, digest
+from aria_ta4_phase2.runners.grade_putnambench import DEFAULT_GRADER_CONFIG
+
 HARNESS_PROVIDER = "glm-openai"  # provider name defined in the harness patch
 # Reasoning efforts the harness patch declares for GLM ("off" -> enable_thinking=false).
 THINKING_ON_EFFORT = "high"
@@ -77,6 +80,8 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
     return {
         "agent_mode": config.agent_mode,
         "workspace_policy": "isolated-attempt-v1",
+        "grading_policy": POLICY if config.agent_mode == MODE else "legacy",
+        "online_grader_sha256": sha256_file(DEFAULT_GRADER_CONFIG) if config.agent_mode == MODE else None,
         "task_budget": {
             "wall_clock_cap_s": config.wall_clock_cap_s,
             "clock": "starts with the Task's agent session (not while queued); includes model time, "
@@ -174,6 +179,10 @@ def harness_environment(config: RunConfig, llm_base_url: str | None = None,
         "ARIA_ATTEMPT_ID": attempt,
         "ARIA_TASK_WORKSPACE": str(workspace.resolve()) if workspace else "",
         "ARIA_AGENT_MODE": config.agent_mode,
+        "ARIA_MATHLIB_ROOT": str(Path(config.mathlib_source_root).resolve()) if config.mathlib_source_root else "",
+        "ARIA_MATHLIB_REVISION": config.mathlib_revision or "",
+        "ARIA_GRADER_CONFIG": str(DEFAULT_GRADER_CONFIG.resolve()),
+        "ARIA_SUBMISSION_VERIFIER": config.submission_verifier_url or "",
     }
 
 
@@ -255,6 +264,8 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
                 attempt = uuid4().hex
                 attempt_root = run_dir / "attempts" / str(index) / attempt
                 task_workspace = initialize_workspace(attempt_root, problem.read_source())
+                if config.agent_mode == MODE:
+                    atomic_write(attempt_root / "original.lean", problem.read_source())
                 try:
                     agent = _slot_agent(config, run_dir, task_workspace, proxy, slot, dsh_home,
                                         problem.problem_id, attempt)
@@ -272,6 +283,14 @@ def _run_tasks(config: RunConfig, items: list[tuple[int, Problem]], run_dir: Pat
                         record["submission_path"] = str((attempt_root / "submission.lean").relative_to(run_dir))
                         record["submission_sha256"] = hashlib.sha256(source.encode()).hexdigest()
                         record["submitted_source"] = source
+                if config.agent_mode == MODE:
+                    record["grading_policy"] = POLICY
+                    record["execution_status"] = record["status"]
+                    record["grading_status"] = "pending"
+                    record["diagnostic_candidate_grading"] = config.diagnostic_candidate_grading
+                    record.setdefault("submission_status", "missing")
+                    if record.get("submitted_source") is not None:
+                        record["submission_path"] = str((attempt_root / "submission.lean").relative_to(run_dir))
                 record.update((extra_fields or {}).get(index, {}))
                 with lock:
                     out.write(json.dumps(record, ensure_ascii=False) + "\n")
@@ -331,8 +350,9 @@ def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: in
         example_index=index, problem_id=problem.problem_id,
         token_cap=config.token_cap, on_token_cap=token_cap.reach, slot=slot,
     )
+    store = SubmissionStore(Path(agent.workspace).parent) if config.agent_mode == MODE else None
     outcome = _run_task(agent, problem.problem_id, message, config.wall_clock_cap_s, token_cap,
-                        startup_metrics=record)
+                        startup_metrics=record, store=store)
     record.update(outcome.record_fields())
     if outcome.result is not None:
         record.update(asdict(outcome.result))
@@ -352,7 +372,7 @@ def _sort_task_records(path: Path) -> None:
 
 def _run_task(agent: Any, problem_id: str, message: str,
               wall_clock_cap_s: float, token_cap: task_budget.TokenCapSignal | None = None,
-              *, startup_metrics: dict[str, Any] | None = None,
+              *, startup_metrics: dict[str, Any] | None = None, store=None,
               ) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
     # Starting (or restarting) the runtime is not part of the Task's session, so not of its clock.
     startup = time.perf_counter()
@@ -363,10 +383,33 @@ def _run_task(agent: Any, problem_id: str, message: str,
     finally:
         if startup_metrics is not None:
             startup_metrics["runtime_startup_s"] = time.perf_counter() - startup
+    if store is not None:
+        store.start(wall_clock_cap_s)
+        store.candidate(WorkspaceFiles(Path(agent.workspace)).read("solution.lean"))
+
+    def abort():
+        if store is not None:
+            store.stop(token_cap.reached_at if token_cap and token_cap.reached else None)
+        agent.abort()
+
     outcome = task_budget.run_with_task_budget(
-        lambda: agent.solve(problem_id, message), agent.abort, wall_clock_cap_s,
+        lambda: agent.solve(problem_id, message), abort, wall_clock_cap_s,
         token_cap=token_cap,
     )
+    if store is not None:
+        cutoff = token_cap.reached_at if token_cap and token_cap.reached else None
+        store.stop(cutoff)
+        accepted = store.accepted()
+        candidate = store.latest_candidate()
+        if startup_metrics is not None:
+            startup_metrics["submission_status"] = "accepted" if accepted else "missing"
+            if accepted:
+                startup_metrics.update(submitted_source=accepted["source"],
+                                       submission_sha256=accepted["sha256"],
+                                       submission_accepted_at=accepted["accepted_at"],
+                                       online_grader_sha256=accepted["grader_sha256"])
+            if candidate is not None:
+                startup_metrics.update(candidate_source=candidate, candidate_sha256=digest(candidate))
     outcome = classify_harness_finish(outcome)
     if outcome.status == task_budget.ERROR:
         # The runtime may be broken: drop it so the next Task starts on a fresh one

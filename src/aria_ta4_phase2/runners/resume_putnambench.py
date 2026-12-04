@@ -138,6 +138,10 @@ def check_unchanged(config: RunConfig, metadata: dict[str, Any]) -> list[Problem
         "harness_patch_sha256": run_putnambench.sha256_file(patch),
         "putnambench_commit": run_putnambench.putnambench_commit(Path(config.putnambench_root)),
     }
+    if config.agent_mode == "file-edit-v2":
+        from aria_ta4_phase2.runners.grade_putnambench import DEFAULT_GRADER_CONFIG
+        if metadata["agent_settings"]["online_grader_sha256"] != run_putnambench.sha256_file(DEFAULT_GRADER_CONFIG):
+            raise ValueError("Cannot resume with a changed online grader policy")
     changed = [name for name, value in checks.items() if metadata.get(name) != value]
     if changed:
         raise ValueError(f"Cannot resume: {', '.join(changed)} differ(s) from what the Run recorded")

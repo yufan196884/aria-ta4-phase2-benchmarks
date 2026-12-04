@@ -59,6 +59,16 @@ Compile = Callable[[str, str], dict[str, Any]]
 def grade_task(record: dict[str, Any], original: OriginalProblem, config: GraderConfig,
                compile_fn: Compile) -> Verdict:
     """Verdict for one Task record. Only ``completed`` Tasks have a Final submission."""
+    if record.get("grading_policy") == "trusted-pre-cap-v1":
+        submission = record.get("submitted_source")
+        if (record.get("submission_status") != "accepted" or not isinstance(submission, str)
+                or hashlib.sha256(submission.encode()).hexdigest() != record.get("submission_sha256")
+                or not record.get("submission_accepted_at")):
+            return not_solved(NO_SUBMISSION, "no trusted pre-cap submission")
+        if record.get("online_grader_sha256") != config.sha256:
+            return Verdict(False, GRADER_ERROR, "Online and independent grader policies differ")
+        return grade_task({"status": task_budget.COMPLETED, "agent_mode": "file-edit-v1",
+                           "submitted_source": submission}, original, config, compile_fn)
     if record.get("status") != task_budget.COMPLETED:
         return not_solved(NO_SUBMISSION, f"no submission (Task status {record.get('status')})")
     if record.get("agent_mode") == "file-edit-v1":
@@ -168,6 +178,15 @@ def grade_run(run_dir: Path, verifier_url: str, grader_config: Path = DEFAULT_GR
         for name in GRADE_FIELDS:
             record.pop(name, None)
         record.update(grade_fields(verdict, original, config))
+        if record.get("grading_policy") == "trusted-pre-cap-v1":
+            record["grading_status"] = record["eval_details"]["verdict"]
+            record.pop("candidate_grade", None)
+            candidate = record.get("candidate_source")
+            if (record.get("diagnostic_candidate_grading") and isinstance(candidate, str)
+                    and hashlib.sha256(candidate.encode()).hexdigest() == record.get("candidate_sha256")):
+                diagnostic = grade_task({"status": "completed", "agent_mode": "file-edit-v1",
+                                         "submitted_source": candidate}, original, config, compile_fn)
+                record["candidate_grade"] = grade_fields(diagnostic, original, config)["eval_details"]
         reasons[verdict.reason] += 1
         if verdict.solved and original.is_answer_style:
             answer_review.append({"problem_id": original.problem_id,

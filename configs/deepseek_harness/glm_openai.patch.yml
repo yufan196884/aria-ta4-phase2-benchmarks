@@ -70,6 +70,10 @@
           LEAN_TOOL_TIMEOUT_S: !!js process.env.LEAN_TOOL_TIMEOUT_S || '120'
           LEAN_HTTP_TIMEOUT_S: !!js process.env.LEAN_HTTP_TIMEOUT_S || String(Number(process.env.LEAN_TOOL_TIMEOUT_S || 120) + 30)
           LEAN_DEBUG_INFOTREE: !!js process.env.LEAN_DEBUG_INFOTREE || 'false'
+          ARIA_MATHLIB_ROOT: !!js process.env.ARIA_MATHLIB_ROOT || ''
+          ARIA_MATHLIB_REVISION: !!js process.env.ARIA_MATHLIB_REVISION || ''
+          ARIA_GRADER_CONFIG: !!js process.env.ARIA_GRADER_CONFIG || ''
+          ARIA_SUBMISSION_VERIFIER: !!js process.env.ARIA_SUBMISSION_VERIFIER || ''
           ARIA_TASK_WORKSPACE: !!js process.env.ARIA_TASK_WORKSPACE || ''
           ARIA_AGENT_MODE: !!js process.env.ARIA_AGENT_MODE || 'full-source-v1'
           ARIA_TASK_ID: !!js process.env.ARIA_TASK_ID || ''
