@@ -37,14 +37,49 @@ Percentiles use linear interpolation between closest ranks (`statistics.quantile
 
 These fields are only **added**. No Phase 1 field is renamed, repurposed or replaced, and the Phase 1 sections keep exactly their Phase 1 fields.
 
-- `metrics_….putnambench`: N, Solved, task success, grader errors and reason counts, Task status counts (`completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`error`), the request-kind split (`agent`/`compaction` requests and tokens), failed requests, Verifier-call latency (count, calls per Task, mean/p50/p99, timeouts), mean tool wait per Task, requested, peak and average Task concurrency, and the retries: `retry_count` (re-runs of errored Tasks over all resumes), `retried_problem_ids` and `resumes` (how many times the Run was resumed).
+- `metrics_….putnambench`: N, Solved, task success, grader errors and reason counts, Task status counts (`completed`/`wall_clock_exhausted`/`token_cap_exhausted`/`context_exhausted`/`error`), the request-kind split (`agent`/`compaction` requests, tokens, request latency, failed and cancelled requests), failed requests, [token accounting](#token-accounting), limitation counts ([compaction.md](compaction.md)), Verifier-call latency (count, calls per Task, mean/p50/p99, timeouts), mean tool wait per Task, requested, peak and average Task concurrency, and the retries: `retry_count` (re-runs of errored Tasks over all resumes), `retried_problem_ids` and `resumes` (how many times the Run was resumed).
 - `metadata_….putnambench`: Problem IDs, PutnamBench commit, prompt and harness-patch hashes, agent settings, grading summary, the full run config, `retry_count`, `retried_problem_ids` and the `resumes` entries.
-- `output-data` rows: `problem_id`, `status`, `solved`, `seed`, timestamps, cached tokens, the request-kind split, failed requests, `retries` and, for answer-style Problems, `submitted_solution` and `reference_solution`.
+- `metadata_….putnambench.provenance`: the Run's resolved identifiers (code commit, dataset and Lean/Mathlib pins, Harness SDK version, engine-reported version and model, deployment manifest with image digests); see [deploy/eidf/README.md](../deploy/eidf/README.md#pinned-artifacts-and-run-provenance).
+- `output-data` rows: `problem_id`, `status`, `solved`, `seed`, timestamps, cached tokens, the request-kind split, failed requests, `retries`, `token_accounting` (the Task's counts below), `limitation` and, for answer-style Problems, `submitted_solution` and `reference_solution`.
 
 **Resumed Runs.** A [resume](deepseek_harness.md#resuming-a-run) re-runs only errored and never-started Tasks and moves the discarded attempts' records, model requests and Verifier calls to `superseded/`, so every metric covers the last attempt of each Task only. Task success stays Solved / N. `e2e_s` is the sum of the runner sessions' wall times (`run_summary.json`), so average task concurrency, cost and energy exclude the time between sessions. Peak task concurrency is computed over all the last attempts' intervals, so it never counts Tasks from different sessions together. A resume clears the grading and moves the old Phase 1 files aside; grading again regenerates them.
 - `detailed-results` rows: `request_kind`, HTTP status, timestamps, request latency and the other proxy fields (see [deepseek_harness.md](deepseek_harness.md#recording-proxy)).
 
 Verifier-call latency comes from `verifier-calls.jsonl`. The Lean MCP tool appends one line per `verify_lean` call that reaches the Verifier, with its concurrency `slot`, and each call is assigned to the Task of that slot that was running when it started. Runs from before this log existed get `verifier_calls: null`.
+
+## Token accounting
+
+Token counts come from the engine's `usage` report on each request, as the recording proxy saw it. The Phase 1 fields keep their meaning: `output_tokens` and `cached_tokens` are engine-reported integers, 0 when the engine reported nothing, and `agentic.total_output_tokens` is still their sum. Phase 2 adds provenance so that unknown counts are never read as zero, and work done by requests that never completed is not lost.
+
+Per request (`detailed-results` rows):
+
+| Field | Values |
+|---|---|
+| `request_outcome` | `completed` (ended normally), `cancelled` (the client went away, e.g. a stopped Task, or the engine's stream broke before `[DONE]`), `failed` (HTTP error or engine unreachable) |
+| `usage_status` | `exact` (a completed request's usage report), `partial` (a cancelled request's latest engine report: measured, possibly short), `estimated` (a cancelled request with no engine report), `missing` (nothing to count from) |
+| `estimated_output_tokens` | For `estimated` only: the number of streamed chunks that carried generated tokens. This is an **estimate**: an engine may put several tokens in one chunk. |
+| `cached_tokens_reported` | Whether the engine reported `prompt_tokens_details.cached_tokens` at all. `false` means the count is **unknown**, not a cache miss. vLLM reports it only with `--enable-prompt-tokens-details`, which the EIDF recipe sets. |
+| `requested_max_tokens` | The output limit the Harness sent (it lowers this near the context window) |
+| `finished_after_task_end` | The request ended after its Task was stopped. It still belongs to that Task, once. |
+
+Cancelled requests stay in the log. With the run-config option `continuous_usage_stats: true`, the proxy asks the engine (vLLM, SGLang) for cumulative usage on every streamed chunk, so a cancelled request's tokens are measured (`partial`) instead of estimated. It is off by default because it adds a `usage` field to every chunk the Harness receives. Usage is cumulative, so only the latest report is kept and repeated or late reports are never added twice. A tokenizer-based estimate is not used.
+
+`metrics_….putnambench.token_accounting`, and the same counts per Task in each `output-data` row's `token_accounting`:
+
+| Field | Definition |
+|---|---|
+| `output_tokens_completed_exact` | Engine-reported `completion_tokens` of completed requests |
+| `output_tokens_cancelled_measured` | Latest engine usage of cancelled requests (`partial`) |
+| `output_tokens_cancelled_estimated` | Chunk-count estimates of cancelled requests without usage |
+| `output_tokens_total`, `output_tokens_total_provenance` | The three summed; provenance is `exact`, `includes_partial_engine_counts` or `includes_estimates` |
+| `output_tokens_total_complete` | `false` when some completed or cancelled request had no usage and nothing to estimate from (`requests.missing_usage`) |
+| `requests` | Completed, cancelled, failed, missing-usage, finished-after-Task-end and `length`-finish request counts |
+| `cached_tokens` | Requests whose engine did / did not report a cache count, the reported total, `hit_rate_over_reported_requests` (cached ÷ prompt tokens of the reporting requests only) and `complete` |
+| `finish_reason_counts` | Requests per engine finish reason |
+
+Per-Task counts always come from the proxy's per-request rows, attributed by concurrency slot. The engine-wide counters in [`engine_telemetry`](#serving-engine-telemetry) are never divided among concurrent Tasks.
+
+**Token cap.** The cap counts completed requests' exact tokens plus cancelled requests' measured or estimated tokens, compaction included. It is checked when a request ends, because usage arrives at the end, so it is **not a hard cap**. A Task can overshoot by up to one request. A request that reports no usage adds nothing, which `requests.missing_usage` shows. A Task's `tasks.jsonl` `usage` is a snapshot taken when the Task stopped, so a request still in flight then appears only in `detailed-results`, the complete record.
 
 ## Concurrency
 

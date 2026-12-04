@@ -35,7 +35,7 @@ The limits the runner enforces on a Task: a wall-clock cap and a token cap. A Ta
 _Avoid_: Timeout, max tokens
 
 **Task status**:
-How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it), `token_cap_exhausted` (its generated tokens reached the token cap) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
+How a Task ended, exactly one of: `completed` (the agent finished on its own), `wall_clock_exhausted` (the wall-clock cap stopped it), `token_cap_exhausted` (its generated tokens reached the token cap), `context_exhausted` (the Harness could not fit the history in the Context window) or `error` (an infrastructure failure, such as a serving-engine 5xx, a Harness crash or an unreachable Verifier, not a model failure).
 _Avoid_: Result, outcome (for this field)
 
 **Resume**:
@@ -53,6 +53,18 @@ _Avoid_: Truncation, summarisation
 **Final submission**:
 The proof in the agent's last message, in the required format. It is the only thing the Grader judges.
 _Avoid_: Answer, output, best proof
+
+**Limitation**:
+A known way a Task ended that is not a clean finish, recorded next to its Task status: `max_tokens_finish` and `context_window_clamped` (a `completed` Task whose final model request was truncated at its output limit) or `context_window_exceeded` (status `context_exhausted`).
+_Avoid_: Failure (for these)
+
+**Cancelled request**:
+A Model request that was sent but did not complete, because the client went away (e.g. its Task was stopped) or the engine's stream broke. It stays in the log, and its generated tokens are counted as measured or estimated, apart from completed requests' exact tokens.
+_Avoid_: Failed request (that is an HTTP error)
+
+**Deployment manifest**:
+The file listing the immutable artifacts of a deployment (image digests, serving arguments, model revision, Verifier images), e.g. `deploy/eidf/pins.yaml`. The runner records it in the Run's provenance.
+_Avoid_: Lock file, versions file
 
 **Requested concurrency**:
 The number of Tasks the Run is configured to execute at once.

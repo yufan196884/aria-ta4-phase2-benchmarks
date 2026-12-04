@@ -87,6 +87,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: kimina
+          # Digest PENDING (deploy/eidf/pins.yaml): replace with <tag>@sha256:<digest> once pushed.
           image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1-verifier-v1
           imagePullPolicy: IfNotPresent
           env:

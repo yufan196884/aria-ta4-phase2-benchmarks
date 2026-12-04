@@ -2,7 +2,7 @@
 # Kimina Lean 4.33.1 Verifier instance for the Grader (EIDF)
 #
 # Namespace:     eidf230ns
-# Image:         same image as kimina-verifier.yaml (edit `image` to match)
+# Image:         unpatched Kimina 4.33.1 build, pinned by digest (pins.yaml)
 # Service:       kimina-grader
 # Grader flag:   --verifier-url http://kimina-grader:8000
 # Runbook:       deploy/eidf/README.md
@@ -51,7 +51,8 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: kimina
-          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1
+          # Pinned by digest (deploy/eidf/pins.yaml).
+          image: ghcr.io/yufan196884/aria-kimina-lean:4.33.1@sha256:4addde70ee265ed6b56116846dbc5f8dd2d08d41c39f2f8ef18bcd47272a2c2e
           imagePullPolicy: IfNotPresent
           env:
             - name: LEAN_SERVER_MAX_REPLS

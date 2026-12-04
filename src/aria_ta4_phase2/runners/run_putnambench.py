@@ -32,7 +32,7 @@ from uuid import uuid4
 
 from aria_ta4_phase2.agents import deepseek_harness_agent as harness_agent
 from aria_ta4_phase2.metrics.phase1_files import VERIFIER_CALL_LOG
-from aria_ta4_phase2.runners import task_budget
+from aria_ta4_phase2.runners import provenance, task_budget
 from aria_ta4_phase2.runners.run_config import (
     RunConfig, add_override_arguments, load_yaml, overrides_from_args, resolve_config, run_dir_for,
 )
@@ -92,6 +92,14 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
                                 "model requests, compaction included; prompt tokens excluded; null = no cap",
             "on_token_cap": "checked as each model request ends; session stopped at once, no extra submit "
                             "turn; status token_cap_exhausted",
+            "token_cap_accounting": "completed requests' engine-reported completion_tokens plus cancelled "
+                                    "requests' measured (continuous usage) or estimated (streamed chunks) "
+                                    "tokens; a request with no usage adds 0, so the cap is not a hard limit",
+        },
+        "token_accounting": {
+            "continuous_usage_stats": config.continuous_usage_stats,
+            "cancelled_requests": "kept in detailed-results (request_outcome cancelled) with measured or "
+                                  "estimated tokens; see metrics_.putnambench.token_accounting",
         },
         "verify_lean": {
             "timeout_s": config.verify_lean_timeout_s,
@@ -116,6 +124,16 @@ def agent_settings(config: RunConfig) -> dict[str, Any]:
             "headroom_tokens": config.compaction_headroom_tokens,
             "retain_ratio": config.compaction_retain_ratio,
             "threshold_tokens": config.compaction_threshold_tokens(),
+            "observed_sdk_behaviour": "docs/compaction.md: with SDK 0.2.3a3 auto-compaction was not observed "
+                                      "in the stub diagnostic; near the window the runtime shrinks max tokens, "
+                                      "then ends with CONTEXT_WINDOW_EXCEEDED (status context_exhausted)",
+        },
+        "max_tokens_finish": {
+            "continuations": config.max_tokens_continuations,
+            "continuation_message_sha256": hashlib.sha256(
+                harness_agent.CONTINUATION_MESSAGE.encode("utf-8")).hexdigest(),
+            "on_finish": "session continued in place, within the Task budget" if config.max_tokens_continuations
+                         else "no continuation; the Task records limitation max_tokens_finish",
         },
         "turn_limit": None,
         "thinking": {
@@ -132,13 +150,27 @@ def detailed_results_name(config: RunConfig, started_at: datetime) -> str:
     return f"detailed-results_putnambench-{config.language}_{started_at:%Y%m%d_%H%M%S}.jsonl"
 
 
+def run_provenance(config: RunConfig, commit: str | None = None) -> dict[str, Any]:
+    """Resolved identifiers of the code, dataset, harness, engine and deployment (``provenance``)."""
+    settings = agent_settings(config)
+    return provenance.collect(
+        config,
+        putnambench_commit=commit if commit is not None else putnambench_commit(Path(config.putnambench_root)),
+        prompt_version=task_prompt_version(config.agent_mode), prompt_sha256=task_prompt_hash(config.agent_mode),
+        harness_patch_sha256=sha256_file(Path(config.harness_patch)),
+        online_grader_sha256=settings["online_grader_sha256"] or sha256_file(DEFAULT_GRADER_CONFIG),
+    )
+
+
 def build_metadata(config: RunConfig, problems: list[Problem], started_at: datetime) -> dict[str, Any]:
+    commit = putnambench_commit(Path(config.putnambench_root))
     return {
         "run_type": "putnambench",
         "started_at": started_at.isoformat(),
         "config": config.to_dict(),
         "agent_settings": agent_settings(config),
-        "putnambench_commit": putnambench_commit(Path(config.putnambench_root)),
+        "provenance": run_provenance(config, commit),
+        "putnambench_commit": commit,
         "prompt_version": task_prompt_version(config.agent_mode),
         "prompt_sha256": task_prompt_hash(config.agent_mode),
         "harness_patch_sha256": sha256_file(Path(config.harness_patch)),
@@ -218,7 +250,8 @@ def run(config: RunConfig) -> Path:
     start = time.perf_counter()
     detailed_results = run_dir / detailed_results_name(config, started_at)
     with engine_telemetry.session_recorder(config, run_dir, "run"), \
-            RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results) as proxy:
+            RecordingProxy(config.llm_base_url, detailed_results_path=detailed_results,
+                           continuous_usage_stats=config.continuous_usage_stats) as proxy:
         status_counts = _run_tasks(config, list(enumerate(problems)), run_dir, workspace, proxy)
 
     elapsed = time.perf_counter() - start
@@ -327,7 +360,7 @@ def _slot_agent(config: RunConfig, run_dir: Path, workspace: Path, proxy: Record
         workspace=workspace, dsh_home=workspace.parent / "dsh-home",
         patch=Path(config.harness_patch), max_tokens=config.max_output_tokens_per_request,
         reasoning_effort=reasoning_effort(config),
-        env=env,
+        env=env, max_tokens_continuations=config.max_tokens_continuations,
     )
 
 
@@ -357,6 +390,7 @@ def _run_one_task(config: RunConfig, agent: Any, proxy: RecordingProxy, slot: in
     if outcome.result is not None:
         record.update(asdict(outcome.result))
     record["usage"] = asdict(proxy.end_task(slot))
+    record["limitation"] = limitation(outcome, record["usage"], config.max_output_tokens_per_request)
     record["solved"] = None  # decided later by the Grader
     return record
 
@@ -421,16 +455,54 @@ def _run_task(agent: Any, problem_id: str, message: str,
     return outcome
 
 
+MAX_TOKENS_FINISH = "max_tokens_finish"
+CONTEXT_WINDOW_LIMITATION = "context_window_exceeded"
+CONTEXT_CLAMPED_LIMITATION = "context_window_clamped"
+
+
 def classify_harness_finish(
     outcome: task_budget.TaskOutcome[harness_agent.HarnessTaskResult],
 ) -> task_budget.TaskOutcome[harness_agent.HarnessTaskResult]:
-    """A session the Harness ended with finish reason ``error`` (e.g. the model
-    endpoint kept failing) is an infrastructure failure, not an agent outcome."""
+    """Classify how the Harness ended a session that returned on its own.
+
+    - Finish reason ``error`` with runtime code ``CONTEXT_WINDOW_EXCEEDED``: the
+      history no longer fits the context window. A model/harness limitation,
+      not an infrastructure failure: status ``context_exhausted`` (never retried).
+    - Any other finish reason ``error`` (e.g. the model endpoint kept failing):
+      an infrastructure failure, status ``error``.
+    """
     result = outcome.result
     if outcome.status != task_budget.COMPLETED or result is None or result.finish_reason != "error":
         return outcome
-    return replace(outcome, status=task_budget.ERROR, error_type="HarnessFinishError",
-                   error=result.final_response[:2000] or "Harness ended the session with finish reason 'error'")
+    if getattr(result, "error_code", None) == harness_agent.CONTEXT_WINDOW_EXCEEDED:
+        return replace(outcome, status=task_budget.CONTEXT_EXHAUSTED)
+    detail = result.final_response[:2000] or getattr(result, "error_message", None) \
+        or "Harness ended the session with finish reason 'error'"
+    return replace(outcome, status=task_budget.ERROR, error_type="HarnessFinishError", error=detail)
+
+
+def limitation(outcome: task_budget.TaskOutcome[Any], usage: dict[str, Any] | None = None,
+               max_output_tokens: int | None = None) -> str | None:
+    """A known limitation that ended the Task, recorded so it is never mistaken for a clean finish.
+
+    ``max_tokens_finish``: the session ended because its last model request hit
+    ``max_output_tokens_per_request`` (after any configured continuations); the
+    Task is ``completed`` but its final response is truncated.
+    ``context_window_clamped``: the same finish, but the Harness had lowered that
+    request's output limit below ``max_output_tokens_per_request`` because the
+    history nearly filled the context window (compaction did not make room).
+    ``context_window_exceeded``: status ``context_exhausted``.
+    """
+    if outcome.status == task_budget.CONTEXT_EXHAUSTED:
+        return CONTEXT_WINDOW_LIMITATION
+    result = outcome.result
+    if outcome.status == task_budget.COMPLETED and result is not None \
+            and result.finish_reason in harness_agent.MAX_TOKENS_FINISHES:
+        requested = (usage or {}).get("last_requested_max_tokens")
+        if max_output_tokens is not None and isinstance(requested, int) and requested < max_output_tokens:
+            return CONTEXT_CLAMPED_LIMITATION
+        return MAX_TOKENS_FINISH
+    return None
 
 
 def main(argv: list[str] | None = None) -> None:

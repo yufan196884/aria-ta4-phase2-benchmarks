@@ -70,6 +70,26 @@ METRIC_DEFINITIONS: dict[str, str] = {
     "retry_count": "Number of times an errored Task (infrastructure failure) was re-run from scratch by a "
                    "resume, over all resumes; retried_problem_ids lists those Tasks. Only the last attempt "
                    "of a Task counts in every metric; task success stays out of N (Putnam-specific addition).",
+    "token_accounting": "metrics_.putnambench.token_accounting (Putnam-specific addition; Phase 1 fields "
+                        "unchanged). output_tokens_completed_exact: engine-reported completion_tokens of "
+                        "completed requests. output_tokens_cancelled_measured: the latest engine usage report "
+                        "of cancelled requests (client disconnect or broken upstream stream; only with "
+                        "continuous usage stats). output_tokens_cancelled_estimated: cancelled requests with no "
+                        "engine usage, estimated as the number of streamed token-bearing chunks (an ESTIMATE). "
+                        "output_tokens_total = the three summed; its provenance says whether it includes "
+                        "partial engine counts or estimates, and output_tokens_total_complete is false when "
+                        "some request reported no usage and had nothing to estimate from (missing_usage). "
+                        "cached_tokens separates requests whose engine reported prompt_tokens_details."
+                        "cached_tokens (zero included) from those that did not (unknown, not a miss); "
+                        "hit_rate_over_reported_requests uses only the former. Per-Task counts come from the "
+                        "recording proxy's per-request rows; engine-wide counters (engine_telemetry) are "
+                        "never allocated to Tasks.",
+    "limitation_counts": "Tasks per recorded limitation: max_tokens_finish (the Harness ended the session "
+                         "because the final model request hit max_output_tokens_per_request), "
+                         "context_window_clamped (the same, but the Harness had lowered that request's output "
+                         "limit because the history nearly filled the context window) and "
+                         "context_window_exceeded (the Harness could not fit the history in the context "
+                         "window; status context_exhausted).",
     "requested_concurrency": "The run config's concurrency: the most Tasks the runner lets run at once.",
     "peak_task_concurrency": "Largest number of Tasks running at once, from Task started_at/ended_at "
                              "(observed_max_concurrency). The reported operating point.",
@@ -156,6 +176,31 @@ def peak_overlap(intervals: Iterable[tuple[datetime, datetime]]) -> int:
 
 # --- per-Task aggregation ---------------------------------------------------
 
+def _kind_split() -> dict[str, Any]:
+    return {"requests": 0, "input_tokens": 0, "output_tokens": 0, "request_latency_s": 0.0,
+            "failed_requests": 0, "cancelled_requests": 0, "estimated_output_tokens": 0}
+
+
+def row_outcome(row: Mapping[str, Any]) -> str:
+    """``completed``/``cancelled``/``failed``; inferred for rows written before the field existed."""
+    outcome = row.get("request_outcome")
+    if outcome in ("completed", "cancelled", "failed"):
+        return outcome
+    if row.get("http_status", 200) != 200:
+        return "failed"
+    return "cancelled" if row.get("client_disconnected") else "completed"
+
+
+def row_usage_status(row: Mapping[str, Any]) -> str:
+    """``exact``/``partial``/``estimated``/``missing``; inferred for older rows."""
+    status = row.get("usage_status")
+    if status in ("exact", "partial", "estimated", "missing"):
+        return status
+    if not row.get("usage_reported"):
+        return "missing"
+    return "exact" if row_outcome(row) == "completed" else "partial"
+
+
 @dataclass
 class TaskTotals:
     """One Task's model requests, summed (one ``output-data`` row's numbers)."""
@@ -170,8 +215,22 @@ class TaskTotals:
     # Requests with a streamed token and output tokens: the TPOT population.
     decode_time_s: float = 0.0
     decoded_output_tokens: int = 0
-    by_kind: dict[str, dict[str, int]] = field(
-        default_factory=lambda: {k: {"requests": 0, "input_tokens": 0, "output_tokens": 0} for k in REQUEST_KINDS})
+    by_kind: dict[str, dict[str, Any]] = field(default_factory=lambda: {k: _kind_split() for k in REQUEST_KINDS})
+    # Token-accounting provenance (Putnam-specific additions).
+    completed_requests: int = 0
+    cancelled_requests: int = 0
+    http_failed_requests: int = 0
+    output_tokens_exact: int = 0  # completed requests with an engine usage report
+    output_tokens_cancelled_measured: int = 0  # cancelled requests' latest engine usage report
+    output_tokens_cancelled_estimated: int = 0  # cancelled requests without usage: streamed-chunk count
+    requests_missing_usage: int = 0  # completed or cancelled requests with no usage and no estimate
+    cached_reported_requests: int = 0
+    cached_unavailable_requests: int = 0
+    cached_reported_input_tokens: int = 0  # prompt tokens of the requests that reported a cache count
+    cached_reported_tokens: int = 0  # cached tokens of those requests
+    length_finishes: int = 0
+    late_requests: int = 0  # requests that ended after their Task was stopped
+    finish_reasons: dict[str, int] = field(default_factory=dict)
 
     def add(self, row: Mapping[str, Any]) -> None:
         input_tokens = int(row.get("input_tokens") or 0)
@@ -184,20 +243,82 @@ class TaskTotals:
         self.max_input_tokens = max(self.max_input_tokens, input_tokens)
         if row.get("http_status", 200) != 200 or row.get("client_disconnected"):
             self.failed_requests += 1
-        self.request_latency_s += finite_nonnegative(row.get("request_latency_s")) or 0.0
+        latency = finite_nonnegative(row.get("request_latency_s")) or 0.0
+        self.request_latency_s += latency
         decode = finite_nonnegative(row.get("decode_time_s"))
         if decode is not None and output_tokens > 0:
             self.decode_time_s += decode
             self.decoded_output_tokens += output_tokens
+        outcome, usage_status = row_outcome(row), row_usage_status(row)
+        estimated = int(row.get("estimated_output_tokens") or 0) if usage_status == "estimated" else 0
         kind = row.get("request_kind") if row.get("request_kind") in REQUEST_KINDS else "agent"
         split = self.by_kind[kind]
         split["requests"] += 1
         split["input_tokens"] += input_tokens
         split["output_tokens"] += output_tokens
+        split["request_latency_s"] += latency
+        split["failed_requests"] += int(outcome == "failed")
+        split["cancelled_requests"] += int(outcome == "cancelled")
+        split["estimated_output_tokens"] += estimated
+
+        if outcome == "completed":
+            self.completed_requests += 1
+        elif outcome == "cancelled":
+            self.cancelled_requests += 1
+        else:
+            self.http_failed_requests += 1
+        if usage_status == "exact":
+            self.output_tokens_exact += output_tokens
+        elif usage_status == "partial":
+            self.output_tokens_cancelled_measured += output_tokens
+        elif usage_status == "estimated":
+            self.output_tokens_cancelled_estimated += estimated
+        elif outcome != "failed":
+            self.requests_missing_usage += 1
+        if row.get("cached_tokens_reported"):
+            self.cached_reported_requests += 1
+            self.cached_reported_input_tokens += input_tokens
+            self.cached_reported_tokens += int(row.get("cached_tokens") or 0)
+        elif outcome != "failed" and usage_status != "missing":
+            self.cached_unavailable_requests += 1
+        finish = row.get("finish_reason")
+        if finish is not None:
+            self.finish_reasons[str(finish)] = self.finish_reasons.get(str(finish), 0) + 1
+            self.length_finishes += int(finish == "length")
+        self.late_requests += int(bool(row.get("finished_after_task_end")))
 
     @property
     def tpot_s(self) -> Optional[float]:
         return self.decode_time_s / self.decoded_output_tokens if self.decoded_output_tokens else None
+
+    @property
+    def output_tokens_total(self) -> int:
+        """Generated tokens including cancelled requests: exact + measured + estimated."""
+        return self.output_tokens_exact + self.output_tokens_cancelled_measured + self.output_tokens_cancelled_estimated
+
+    def provenance(self) -> str:
+        """How ``output_tokens_total`` was obtained (see ``token_accounting`` in METRIC_DEFINITIONS)."""
+        if self.output_tokens_cancelled_estimated:
+            return "includes_estimates"
+        if self.output_tokens_cancelled_measured:
+            return "includes_partial_engine_counts"
+        return "exact"
+
+    def accounting(self) -> dict[str, Any]:
+        """The per-Task token-accounting fields of an ``output-data`` row."""
+        return {
+            "output_tokens_exact": self.output_tokens_exact,
+            "output_tokens_cancelled_measured": self.output_tokens_cancelled_measured,
+            "output_tokens_cancelled_estimated": self.output_tokens_cancelled_estimated,
+            "output_tokens_total": self.output_tokens_total,
+            "output_tokens_total_provenance": self.provenance(),
+            "output_tokens_total_complete": self.requests_missing_usage == 0,
+            "cancelled_requests": self.cancelled_requests,
+            "requests_missing_usage": self.requests_missing_usage,
+            "requests_cached_tokens_unavailable": self.cached_unavailable_requests,
+            "length_finishes": self.length_finishes,
+            "late_requests": self.late_requests,
+        }
 
 
 def task_totals(rows: Iterable[Mapping[str, Any]]) -> dict[int, TaskTotals]:
@@ -349,6 +470,55 @@ def active_and_tool_wait(record: Mapping[str, Any], totals: Mapping[int, TaskTot
     return active, wall - active
 
 
+def token_accounting(per_task: Sequence[TaskTotals]) -> dict[str, Any]:
+    """``metrics_.putnambench.token_accounting``: output and cache counts with their provenance."""
+    def total(name: str) -> int:
+        return sum(getattr(t, name) for t in per_task)
+
+    exact, measured, estimated = (total("output_tokens_exact"), total("output_tokens_cancelled_measured"),
+                                  total("output_tokens_cancelled_estimated"))
+    missing = total("requests_missing_usage")
+    reported_input = total("cached_reported_input_tokens")
+    cached_reported = total("cached_reported_tokens")
+    finish: dict[str, int] = {}
+    for t in per_task:
+        for reason, count in t.finish_reasons.items():
+            finish[reason] = finish.get(reason, 0) + count
+    return {
+        "output_tokens_completed_exact": exact,
+        "output_tokens_cancelled_measured": measured,
+        "output_tokens_cancelled_estimated": estimated,
+        "output_tokens_total": exact + measured + estimated,
+        "output_tokens_total_provenance": ("includes_estimates" if estimated else
+                                           "includes_partial_engine_counts" if measured else "exact"),
+        "output_tokens_total_complete": missing == 0,
+        "requests": {
+            "completed": total("completed_requests"),
+            "cancelled": total("cancelled_requests"),
+            "failed": total("http_failed_requests"),
+            "missing_usage": missing,
+            "finished_after_task_end": total("late_requests"),
+            "length_finishes": total("length_finishes"),
+        },
+        "cached_tokens": {
+            "requests_reported": total("cached_reported_requests"),
+            "requests_unavailable": total("cached_unavailable_requests"),
+            "total_reported": cached_reported,
+            "hit_rate_over_reported_requests": cached_reported / reported_input if reported_input else None,
+            "complete": total("cached_unavailable_requests") == 0,
+        },
+        "finish_reason_counts": dict(sorted(finish.items())),
+    }
+
+
+def _limitation_counts(records: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for record in records:
+        if record.get("limitation"):
+            counts[record["limitation"]] = counts.get(record["limitation"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
 def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wall_time_s,
                    verifier_calls, requested_concurrency) -> dict[str, Any]:
     status_counts = {s: 0 for s in TASK_STATUSES}
@@ -361,7 +531,7 @@ def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wal
         if isinstance(details, dict) and details.get("reason"):
             reasons[details["reason"]] = reasons.get(details["reason"], 0) + 1
 
-    by_kind = {k: {"requests": 0, "input_tokens": 0, "output_tokens": 0} for k in REQUEST_KINDS}
+    by_kind = {k: _kind_split() for k in REQUEST_KINDS}
     for t in per_task:
         for kind, split in t.by_kind.items():
             for key, value in split.items():
@@ -402,6 +572,8 @@ def _putnam_extras(*, n, records, rows, per_task, totals, solved, latencies, wal
         "status_counts": status_counts,
         "requests_by_kind": by_kind,
         "failed_requests": sum(t.failed_requests for t in per_task),
+        "token_accounting": token_accounting(per_task),
+        "limitation_counts": _limitation_counts(records),
         "verifier_calls": verifier,
         "avg_tool_wait_s": mean(tool_waits),
         "requested_concurrency": requested_concurrency,

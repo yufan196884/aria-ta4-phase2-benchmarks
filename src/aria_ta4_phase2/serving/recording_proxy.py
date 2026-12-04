@@ -18,14 +18,27 @@ For every ``/chat/completions`` request it:
   token and stream end, engine-reported tokens and the HTTP status. Rows are
   appended and flushed as each request ends.
 
-Per Task it also adds up the engine-reported ``usage`` of successful requests
-and, when the Task has a token cap, calls the Task's ``on_token_cap`` once its generated tokens (``completion_tokens``, reasoning included, of all
-requests, compaction included) reach the cap. Usage arrives at the end of a
-request, so this happens after the request that reaches the cap ends, before
-the Harness sees that end.
+Per Task it also adds up the engine-reported ``usage`` (:class:`TaskUsage`):
+completed requests exactly, and cancelled requests (client disconnect, broken
+upstream stream) separately, measured from the engine's latest usage report
+when there is one and otherwise estimated from the streamed chunks. When the
+Task has a token cap, it calls the Task's ``on_token_cap`` once its generated
+tokens (``completion_tokens``, reasoning included, of all requests, compaction
+included, plus cancelled requests' measured or estimated tokens) reach the cap.
+Usage arrives at the end of a request, so this happens after the request that
+reaches the cap ends, before the Harness sees that end: the cap is not a hard
+limit, and a request that reports no usage adds nothing to it (it is counted in
+``requests_without_usage``).
 A request belongs to the Task that was active when it started, so one still in
-flight when its Task was stopped never counts toward the next Task. Other
-requests (e.g. ``/models``) are forwarded unchanged and not recorded.
+flight when its Task was stopped never counts toward the next Task; its row is
+flagged ``finished_after_task_end``. Other requests (e.g. ``/models``) are
+forwarded unchanged and not recorded.
+
+With ``continuous_usage_stats`` the proxy also asks the engine (vLLM, SGLang)
+to repeat cumulative usage on every streamed chunk, so a cancelled request's
+generated tokens are measured rather than estimated. It is off by default
+because it changes the chunks the Harness receives (they gain a ``usage``
+field).
 
 Concurrency: each concurrency slot has its own route, ``base_url_for(slot)``
 (``http://127.0.0.1:<port>/slot/<k>/v1``), and at most one active Task. The
@@ -35,8 +48,9 @@ plain ``base_url`` is slot 0.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -48,7 +62,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from aria_ta4_phase2.serving.request_telemetry import AGENT, RequestObservation, request_kind
+from aria_ta4_phase2.serving.request_telemetry import (
+    AGENT, RequestObservation, request_kind, requested_max_tokens,
+)
 
 _SLOT_PREFIX = re.compile(r"^/slot/(\d+)(?=/|$)")
 
@@ -67,12 +83,29 @@ class Sampling:
 
 @dataclass
 class TaskUsage:
+    """One Task's engine-reported usage, as the recording proxy saw it.
+
+    ``requests``, ``prompt_tokens``, ``output_tokens``, ``cached_tokens`` and
+    ``reasoning_tokens`` cover completed requests only (HTTP 200, response
+    ended normally), as before. Cancelled requests are counted separately.
+    ``cached_tokens`` sums only the requests whose engine reported a cache count;
+    ``requests_cached_tokens_unavailable`` counts those that did not.
+    """
     requests: int = 0
     prompt_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
     reasoning_tokens: Optional[int] = None
     requests_without_usage: int = 0
+    requests_cached_tokens_unavailable: int = 0
+    compaction_requests: int = 0
+    failed_requests: int = 0
+    cancelled_requests: int = 0
+    cancelled_output_tokens_measured: int = 0
+    cancelled_output_tokens_estimated: int = 0
+    length_finishes: int = 0  # requests that ended with finish_reason "length" (output cap reached)
+    last_finish_reason: Optional[str] = None
+    last_requested_max_tokens: Optional[int] = None  # output limit of the latest agent request
 
     def add(self, usage: Any) -> None:
         if not isinstance(usage, dict):
@@ -81,11 +114,45 @@ class TaskUsage:
         self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
         self.output_tokens += int(usage.get("completion_tokens") or 0)
         prompt_details = usage.get("prompt_tokens_details")
-        if isinstance(prompt_details, dict):
-            self.cached_tokens += int(prompt_details.get("cached_tokens") or 0)
+        cached = prompt_details.get("cached_tokens") if isinstance(prompt_details, dict) else None
+        if cached is None:
+            self.requests_cached_tokens_unavailable += 1
+        else:
+            self.cached_tokens += int(cached)
         details = usage.get("completion_tokens_details")
         if isinstance(details, dict) and details.get("reasoning_tokens") is not None:
             self.reasoning_tokens = (self.reasoning_tokens or 0) + int(details["reasoning_tokens"])
+
+    def add_row(self, row: dict[str, Any], usage: Any) -> None:
+        """Count one finished request from its ``detailed-results`` row and raw usage."""
+        if row.get("request_kind") == "compaction":
+            self.compaction_requests += 1
+        if row.get("finish_reason") == "length":
+            self.length_finishes += 1
+        if row.get("finish_reason") is not None:
+            self.last_finish_reason = row["finish_reason"]
+        if row.get("request_kind") != "compaction":
+            self.last_requested_max_tokens = row.get("requested_max_tokens")
+        outcome = row.get("request_outcome")
+        if outcome == "completed":
+            self.requests += 1
+            self.add(usage)
+        elif outcome == "cancelled":
+            self.cancelled_requests += 1
+            if row.get("usage_status") == "partial":
+                self.cancelled_output_tokens_measured += int(row.get("output_tokens") or 0)
+            elif row.get("usage_status") == "estimated":
+                self.cancelled_output_tokens_estimated += int(row.get("estimated_output_tokens") or 0)
+            else:
+                self.requests_without_usage += 1
+        else:
+            self.failed_requests += 1
+
+    @property
+    def generated_tokens(self) -> int:
+        """Tokens the token cap counts: completed exactly, plus cancelled measured or estimated."""
+        return (self.output_tokens + self.cancelled_output_tokens_measured
+                + self.cancelled_output_tokens_estimated)
 
 
 def apply_sampling(body: dict[str, Any], sampling: Sampling) -> dict[str, Any]:
@@ -103,12 +170,14 @@ def apply_sampling(body: dict[str, Any], sampling: Sampling) -> dict[str, Any]:
     return out
 
 
-def request_usage_report(body: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of a streaming chat-completions body that asks for the usage chunk."""
+def request_usage_report(body: dict[str, Any], continuous: bool = False) -> dict[str, Any]:
+    """Return a copy of a streaming chat-completions body that asks for the usage chunk
+    (and, when ``continuous``, for cumulative usage on every chunk)."""
     if not body.get("stream"):
         return body
     options = body.get("stream_options")
-    return {**body, "stream_options": {**(options if isinstance(options, dict) else {}), "include_usage": True}}
+    extra = {"include_usage": True, **({"continuous_usage_stats": True} if continuous else {})}
+    return {**body, "stream_options": {**(options if isinstance(options, dict) else {}), **extra}}
 
 
 def _with_reasoning_content(message: Any) -> Any:
@@ -128,6 +197,7 @@ class _Task:
     token_cap_reached: bool = False
     usage: TaskUsage = field(default_factory=TaskUsage)
     next_request_index: int = 0
+    ended: bool = False
 
 
 class RecordingProxy:
@@ -139,9 +209,10 @@ class RecordingProxy:
     """
 
     def __init__(self, upstream_base_url: str, *, detailed_results_path: Optional[Path] = None,
-                 timeout_s: float = 3600.0):
+                 timeout_s: float = 3600.0, continuous_usage_stats: bool = False):
         self.upstream = upstream_base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.continuous_usage_stats = continuous_usage_stats
         self.detailed_results_path = detailed_results_path
         self._lock = threading.Lock()
         self._tasks: dict[int, _Task] = {}  # active Task of each concurrency slot
@@ -181,9 +252,18 @@ class RecordingProxy:
                                       token_cap=token_cap, on_token_cap=on_token_cap)
 
     def end_task(self, slot: int = 0) -> TaskUsage:
+        """End the slot's Task and return a snapshot of its usage.
+
+        Requests still in flight keep belonging to this Task: their rows are
+        written (flagged ``finished_after_task_end``) but they are not in the
+        snapshot, so nothing is counted twice; the rows are the complete record.
+        """
         with self._lock:
             task = self._tasks.pop(slot, None)
-        return task.usage if task is not None else TaskUsage()
+            if task is None:
+                return TaskUsage()
+            task.ended = True
+            return replace(task.usage)
 
     def __enter__(self) -> "RecordingProxy":
         if self.detailed_results_path is not None:
@@ -214,18 +294,15 @@ class RecordingProxy:
             task.next_request_index += 1
             return task, index
 
-    def _finish_request(self, task: _Task, request_index: int, row: dict[str, Any],
-                        usage: Any, counted: bool) -> None:
-        full = {"example_index": task.example_index, "request_index": request_index,
-                **row, "problem_id": task.problem_id}
+    def _finish_request(self, task: _Task, request_index: int, row: dict[str, Any], usage: Any) -> None:
         reached_now = False
         with self._lock:
-            if counted:
-                task.usage.requests += 1
-                task.usage.add(usage)
-                if (task.token_cap is not None and not task.token_cap_reached
-                        and task.usage.output_tokens >= task.token_cap):
-                    task.token_cap_reached = reached_now = True
+            full = {"example_index": task.example_index, "request_index": request_index,
+                    **row, "problem_id": task.problem_id, "finished_after_task_end": task.ended}
+            task.usage.add_row(full, usage)
+            if (task.token_cap is not None and not task.token_cap_reached
+                    and task.usage.generated_tokens >= task.token_cap):
+                task.token_cap_reached = reached_now = True
             if self._rows is not None:
                 self._rows.write(json.dumps(full, ensure_ascii=False) + "\n")
                 self._rows.flush()
@@ -266,7 +343,7 @@ class RecordingProxy:
                     observation = RequestObservation(
                         kind=request_kind(parsed) if parsed is not None else AGENT,
                         streamed=bool(parsed and parsed.get("stream")),
-                        started_at=started_at, tic=tic,
+                        started_at=started_at, tic=tic, requested_max_tokens=requested_max_tokens(parsed),
                     )
                 headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP_BY_HOP}
                 request = urllib.request.Request(
@@ -283,20 +360,18 @@ class RecordingProxy:
                     finally:
                         if task is not None:
                             row = observation.row(ended=time.perf_counter(), http_status=502, error=error)
-                            proxy._finish_request(task, request_index, row, None, counted=False)
+                            proxy._finish_request(task, request_index, row, None)
                     return
                 status = getattr(response, "status", None) or response.getcode()
-                disconnected = False
+                broken: dict[str, Any] = {}
                 with response:
-                    try:
-                        self._relay(response, status, observation)
-                    except (BrokenPipeError, ConnectionResetError):
-                        disconnected = True  # the client went away, e.g. its Task was stopped at the wall-clock cap
+                    self._relay(response, status, observation, broken)
                 if task is not None:
                     row = observation.row(ended=time.perf_counter(), http_status=status,
-                                          client_disconnected=disconnected)
-                    proxy._finish_request(task, request_index, row, observation.usage,
-                                          counted=status == 200 and not disconnected)
+                                          client_disconnected="client" in broken,
+                                          upstream_broken="upstream" in broken,
+                                          error=broken.get("upstream"))
+                    proxy._finish_request(task, request_index, row, observation.usage)
 
             def _rewrite(self, body: bytes, task: Optional[_Task]) -> tuple[bytes, Optional[dict[str, Any]]]:
                 try:
@@ -307,7 +382,7 @@ class RecordingProxy:
                     return body, None
                 if task is None:  # outside a Task: forward unchanged
                     return body, parsed
-                out = request_usage_report(apply_sampling(parsed, task.sampling))
+                out = request_usage_report(apply_sampling(parsed, task.sampling), proxy.continuous_usage_stats)
                 print(
                     "[LLM REQUEST]",
                     json.dumps({
@@ -325,22 +400,57 @@ class RecordingProxy:
                 )
                 return json.dumps(out).encode("utf-8"), out
 
-            def _relay(self, response: Any, status: int, observation: Optional[RequestObservation]) -> None:
-                self.send_response(status)
-                for key, value in response.headers.items():
-                    if key.lower() not in _HOP_BY_HOP:
-                        self.send_header(key, value)
-                self.end_headers()
+            def _relay(self, response: Any, status: int, observation: Optional[RequestObservation],
+                       broken: dict[str, Any]) -> None:
+                """Forward the response; on a broken connection, note which side in ``broken`` and stop.
+
+                ``broken["client"]``: the client went away (e.g. its Task was stopped at a cap).
+                ``broken["upstream"]``: reading from the engine failed mid-response (its message).
+                Closing the upstream response then makes the engine abort the request.
+                """
+                def write(data: bytes) -> bool:
+                    try:
+                        self.wfile.write(data)
+                        self.wfile.flush()
+                        return True
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                        broken["client"] = True
+                        return False
+
+                try:
+                    self.send_response(status)
+                    for key, value in response.headers.items():
+                        if key.lower() not in _HOP_BY_HOP:
+                            self.send_header(key, value)
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    broken["client"] = True
+                    return
                 if "text/event-stream" in (response.headers.get("Content-Type") or ""):
-                    for line in response:  # SSE is line-oriented; forward each line at once
+                    while True:  # SSE is line-oriented; forward each line at once
+                        try:
+                            line = response.readline()
+                        except (OSError, ValueError, http.client.HTTPException) as exc:
+                            broken["upstream"] = f"Upstream stream broke: {type(exc).__name__}: {exc}"
+                            return
+                        if not line:
+                            if observation is not None and not observation.stream_done:
+                                # vLLM and SGLang always end a stream with [DONE]; without it the
+                                # engine went away mid-response.
+                                broken["upstream"] = "Upstream stream ended without [DONE]"
+                            return
                         if observation is not None:
                             observation.observe_sse_line(line, time.perf_counter())
-                        self.wfile.write(line)
-                        self.wfile.flush()
+                        if not write(line):
+                            return
                 else:
-                    data = response.read()
-                    self.wfile.write(data)
+                    try:
+                        data = response.read()
+                    except (OSError, ValueError, http.client.HTTPException) as exc:
+                        broken["upstream"] = f"Upstream response broke: {type(exc).__name__}: {exc}"
+                        return
                     if observation is not None:
                         observation.observe_json_body(data)
+                    write(data)
 
         return Handler

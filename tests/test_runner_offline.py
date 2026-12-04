@@ -31,6 +31,8 @@ class FakeAgent:
     model_turns = 0  # streamed model requests each solve() sends through LLM_BASE_URL
     compaction_every = 0  # every k-th of those is a compaction request (0: never)
     solve_delay_s = 0.0  # each solve() sleeps this long before returning
+    request_model = "glm"  # model name sent to the fake engine (selects its behaviour)
+    result_fields: dict[str, dict] = {}  # problem ID -> HarnessTaskResult fields to override
     instances: list["FakeAgent"] = []
     _lock = threading.Lock()
     _running_now = 0
@@ -87,7 +89,8 @@ class FakeAgent:
             compact = FakeAgent.compaction_every and turn % FakeAgent.compaction_every == 0
             text = COMPACTION_MARKER + " for this AI coding assistant." if compact else prompt
             post(self.env["LLM_BASE_URL"] + "/chat/completions",
-                 {"model": "glm", "stream": True, "messages": [{"role": "user", "content": text}]})
+                 {"model": FakeAgent.request_model, "stream": True,
+                  "messages": [{"role": "user", "content": text}]})
         if FakeAgent.solve_delay_s:
             self._aborted.wait(FakeAgent.solve_delay_s)
         if task_id in FakeAgent.hang:
@@ -97,6 +100,9 @@ class FakeAgent:
             raise ConnectionError("engine down")
         if task_id in FakeAgent.finish_error:
             return HarnessTaskResult(task_id, "provider returned 500", "error", "s-" + task_id, 2)
+        if task_id in FakeAgent.result_fields:
+            return replace(HarnessTaskResult(task_id, "```lean\n```", "completed", "s-" + task_id, 3),
+                           **FakeAgent.result_fields[task_id])
         return HarnessTaskResult(task_id, "```lean\n```", "completed", "s-" + task_id, 3)
 
 
@@ -129,6 +135,8 @@ class RunTestCase(unittest.TestCase):
         FakeAgent.model_turns = 0
         FakeAgent.compaction_every = 0
         FakeAgent.solve_delay_s = 0.0
+        FakeAgent.request_model = "glm"
+        FakeAgent.result_fields = {}
         FakeAgent.instances = []
         FakeAgent._running_now = 0
         FakeAgent.max_running_at_once = 0
@@ -272,7 +280,7 @@ class OfflineRunTests(RunTestCase):
         self.assertEqual(FakeAgent.events[:3], ["start", "abort", "start"])
         summary = json.loads((run_dir / "run_summary.json").read_text())
         self.assertEqual(summary["status_counts"],
-                         {"completed": 1, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "error": 1})
+                         {"completed": 1, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "context_exhausted": 0, "error": 1})
 
     def test_token_cap_off_by_default_and_recorded(self):
         meta = json.loads((run_putnambench.run(self.config) / "metadata.json").read_text())
@@ -301,7 +309,7 @@ class OfflineRunTests(RunTestCase):
         self.assertEqual([r["request_kind"] for r in rows[:2]], ["agent", "compaction"])
         summary = json.loads((run_dir / "run_summary.json").read_text())
         self.assertEqual(summary["status_counts"],
-                         {"completed": 0, "wall_clock_exhausted": 0, "token_cap_exhausted": 3, "error": 0})
+                         {"completed": 0, "wall_clock_exhausted": 0, "token_cap_exhausted": 3, "context_exhausted": 0, "error": 0})
 
     def test_task_records_have_timestamps_and_status(self):
         run_dir = run_putnambench.run(self.config)
@@ -402,7 +410,7 @@ class ConcurrentRunTests(RunTestCase):
         self.assertTrue(all(r["ended_at"] < hung["ended_at"] for r in others))
         summary = json.loads((run_dir / "run_summary.json").read_text())
         self.assertEqual(summary["status_counts"],
-                         {"completed": 3, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "error": 2})
+                         {"completed": 3, "wall_clock_exhausted": 1, "token_cap_exhausted": 0, "context_exhausted": 0, "error": 2})
 
     def test_requests_and_token_caps_attributed_to_their_own_task(self):
         engine = FakeEngine(chunk_delay_s=0)  # 7 generated tokens per request

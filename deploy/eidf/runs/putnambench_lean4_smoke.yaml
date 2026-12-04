@@ -16,7 +16,9 @@ engine: vllm
 accelerator: H100
 accelerator_count: 8       # vLLM --tensor-parallel-size 8
 concurrency: 1             # keep replicas x LEAN_SERVER_MAX_REPLS >= this
-engine_version: null       # fill in from the vLLM pod log (nightly tag)
+engine_version: null       # null: the version vLLM reports (GET /version) is recorded instead
+# Image digests, serving args and model revision of this deployment (issue #36).
+deployment_manifest: deploy/eidf/pins.yaml
 precision: fp8             # native FP8 checkpoint
 cpu_type: null
 num_cpus: null

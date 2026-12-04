@@ -49,7 +49,7 @@ spec:
       restartPolicy: Never
       containers:
         - name: runner
-          image: python:3.12-bookworm
+          image: python:3.12-bookworm@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6  # pins.yaml
           workingDir: /work
           env:
             - name: ARIA_REPO_REF
