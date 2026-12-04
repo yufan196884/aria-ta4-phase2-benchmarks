@@ -1,0 +1,444 @@
+{
+  "meta": {
+    "started_at": "2026-12-04T09:37:46Z",
+    "host": "963ea9eebfab",
+    "cpu_count": 32,
+    "python": "3.13.18",
+    "timeout_s": 120.0,
+    "repeats": 3,
+    "repl": "/repl/.lake/build/bin/repl",
+    "lean_version": "v4.33.1",
+    "cgroup_cpu_max": "max 100000",
+    "cgroup_memory_max": "max"
+  },
+  "histories": [
+    {
+      "history": "expensive_helper",
+      "revisions": 7,
+      "cold_header_s": 4.164675157000602,
+      "stateless_s": 48.59543986400058,
+      "incremental_s": 16.42334208900047,
+      "saving_s": 32.17209777500011,
+      "saving_fraction": 0.6620394396066193,
+      "unchanged_prefix_s": 33.216695428000094,
+      "changed_suffix_s": 15.378744436000488,
+      "prefix_fraction": 0.6835352354245684,
+      "per_revision": [
+        {
+          "revision": 0,
+          "stateless_s": 7.429198380000344,
+          "incremental_s": 7.1789907510001285,
+          "prefix_s": null,
+          "stateless_cpu_s": 8.010000000000002,
+          "incremental_cpu_s": 7.740000000000001,
+          "unchanged_commands": null,
+          "total_commands": null
+        },
+        {
+          "revision": 1,
+          "stateless_s": 8.718489562000286,
+          "incremental_s": 7.734218629000679,
+          "prefix_s": 8.409035149000374,
+          "stateless_cpu_s": 9.14,
+          "incremental_cpu_s": 8.34,
+          "unchanged_commands": 2,
+          "total_commands": 4
+        },
+        {
+          "revision": 2,
+          "stateless_s": 8.165185165999901,
+          "incremental_s": 0.18763171899990994,
+          "prefix_s": 8.364578659000472,
+          "stateless_cpu_s": 8.799999999999997,
+          "incremental_cpu_s": 0.10999999999999943,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 3,
+          "stateless_s": 8.00755873199978,
+          "incremental_s": 0.1756915450005181,
+          "prefix_s": 7.753822908000075,
+          "stateless_cpu_s": 8.61,
+          "incremental_cpu_s": 0.08999999999999986,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 4,
+          "stateless_s": 7.6614023760002965,
+          "incremental_s": 0.17294110799957707,
+          "prefix_s": 8.298940337000204,
+          "stateless_cpu_s": 8.25,
+          "incremental_cpu_s": 0.0799999999999983,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 5,
+          "stateless_s": 8.254144995000388,
+          "incremental_s": 7.982000416000119,
+          "prefix_s": 0.1993339129994638,
+          "stateless_cpu_s": 8.75,
+          "incremental_cpu_s": 8.600000000000001,
+          "unchanged_commands": 1,
+          "total_commands": 4
+        },
+        {
+          "revision": 6,
+          "stateless_s": 7.788659032999931,
+          "incremental_s": 0.17085867199966742,
+          "prefix_s": 0.19098446199950558,
+          "stateless_cpu_s": 8.379999999999995,
+          "incremental_cpu_s": 0.0799999999999983,
+          "unchanged_commands": 1,
+          "total_commands": 4
+        }
+      ],
+      "max_rss_stateless_bytes": 8661274624,
+      "max_rss_incremental_bytes": 8536002560,
+      "all_agree": true
+    },
+    {
+      "history": "putnam_1986_a1",
+      "revisions": 7,
+      "cold_header_s": 3.8365969360002055,
+      "stateless_s": 3.2279588830006105,
+      "incremental_s": 2.067210337000688,
+      "saving_s": 1.1607485459999225,
+      "saving_fraction": 0.3595921100831764,
+      "unchanged_prefix_s": 1.9444675009981438,
+      "changed_suffix_s": 1.2834913820024667,
+      "prefix_fraction": 0.602382983017004,
+      "per_revision": [
+        {
+          "revision": 0,
+          "stateless_s": 0.1735039159993903,
+          "incremental_s": 0.18458191299941973,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.10000000000000053,
+          "incremental_cpu_s": 0.11000000000000032,
+          "unchanged_commands": null,
+          "total_commands": null
+        },
+        {
+          "revision": 1,
+          "stateless_s": 0.16246063400012645,
+          "incremental_s": 0.18138688199996977,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.09999999999999964,
+          "incremental_cpu_s": 0.09999999999999964,
+          "unchanged_commands": 0,
+          "total_commands": 2
+        },
+        {
+          "revision": 2,
+          "stateless_s": 0.3455441989999599,
+          "incremental_s": 0.3622174869997252,
+          "prefix_s": 0.14545531599924288,
+          "stateless_cpu_s": 0.29000000000000004,
+          "incremental_cpu_s": 0.28000000000000025,
+          "unchanged_commands": 1,
+          "total_commands": 3
+        },
+        {
+          "revision": 3,
+          "stateless_s": 0.6526327410001613,
+          "incremental_s": 0.5314403749998746,
+          "prefix_s": 0.32366461499987054,
+          "stateless_cpu_s": 0.6299999999999999,
+          "incremental_cpu_s": 0.45999999999999996,
+          "unchanged_commands": 2,
+          "total_commands": 5
+        },
+        {
+          "revision": 4,
+          "stateless_s": 0.6796542620004402,
+          "incremental_s": 0.18081521300064196,
+          "prefix_s": 0.6619429419997687,
+          "stateless_cpu_s": 0.6500000000000004,
+          "incremental_cpu_s": 0.10999999999999943,
+          "unchanged_commands": 4,
+          "total_commands": 5
+        },
+        {
+          "revision": 5,
+          "stateless_s": 0.6862492949994703,
+          "incremental_s": 0.1697476090002965,
+          "prefix_s": 0.6571563409997907,
+          "stateless_cpu_s": 0.6699999999999999,
+          "incremental_cpu_s": 0.10000000000000053,
+          "unchanged_commands": 4,
+          "total_commands": 5
+        },
+        {
+          "revision": 6,
+          "stateless_s": 0.7014177520004523,
+          "incremental_s": 0.6416027710001799,
+          "prefix_s": 0.15624828699947102,
+          "stateless_cpu_s": 0.6799999999999997,
+          "incremental_cpu_s": 0.5999999999999996,
+          "unchanged_commands": 1,
+          "total_commands": 5
+        }
+      ],
+      "max_rss_stateless_bytes": 7012806656,
+      "max_rss_incremental_bytes": 7006109696,
+      "all_agree": true
+    },
+    {
+      "history": "putnam_1988_b1",
+      "revisions": 7,
+      "cold_header_s": 3.904348010999456,
+      "stateless_s": 1.391264845000478,
+      "incremental_s": 1.2063101110006755,
+      "saving_s": 0.18495473399980256,
+      "saving_fraction": 0.13293998958173847,
+      "unchanged_prefix_s": 1.0470968440004071,
+      "changed_suffix_s": 0.34416800100007094,
+      "prefix_fraction": 0.7526222255691707,
+      "per_revision": [
+        {
+          "revision": 0,
+          "stateless_s": 0.15889254300054745,
+          "incremental_s": 0.16227768599947012,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.08999999999999986,
+          "incremental_cpu_s": 0.08999999999999986,
+          "unchanged_commands": null,
+          "total_commands": null
+        },
+        {
+          "revision": 1,
+          "stateless_s": 0.1819179410003926,
+          "incremental_s": 0.18685173700032465,
+          "prefix_s": 0.14143110100030754,
+          "stateless_cpu_s": 0.11000000000000032,
+          "incremental_cpu_s": 0.1200000000000001,
+          "unchanged_commands": 1,
+          "total_commands": 4
+        },
+        {
+          "revision": 2,
+          "stateless_s": 0.22225677499955054,
+          "incremental_s": 0.19948118000047543,
+          "prefix_s": 0.16560498000035295,
+          "stateless_cpu_s": 0.16000000000000014,
+          "incremental_cpu_s": 0.1299999999999999,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 3,
+          "stateless_s": 0.2642225370000233,
+          "incremental_s": 0.2454293670007246,
+          "prefix_s": 0.16751058499994542,
+          "stateless_cpu_s": 0.20999999999999996,
+          "incremental_cpu_s": 0.1900000000000004,
+          "unchanged_commands": 3,
+          "total_commands": 5
+        },
+        {
+          "revision": 4,
+          "stateless_s": 0.25700779799990414,
+          "incremental_s": 0.18986507899990102,
+          "prefix_s": 0.21334314399973664,
+          "stateless_cpu_s": 0.20000000000000018,
+          "incremental_cpu_s": 0.11999999999999922,
+          "unchanged_commands": 4,
+          "total_commands": 5
+        },
+        {
+          "revision": 5,
+          "stateless_s": 0.23173143300027732,
+          "incremental_s": 0.1550747829996908,
+          "prefix_s": 0.21280883100007486,
+          "stateless_cpu_s": 0.16999999999999993,
+          "incremental_cpu_s": 0.08000000000000007,
+          "unchanged_commands": 4,
+          "total_commands": 5
+        },
+        {
+          "revision": 6,
+          "stateless_s": 0.2341283610003302,
+          "incremental_s": 0.22960796499955904,
+          "prefix_s": 0.14639820299998973,
+          "stateless_cpu_s": 0.16999999999999993,
+          "incremental_cpu_s": 0.16000000000000014,
+          "unchanged_commands": 1,
+          "total_commands": 5
+        }
+      ],
+      "max_rss_stateless_bytes": 7000301568,
+      "max_rss_incremental_bytes": 6991740928,
+      "all_agree": true
+    },
+    {
+      "history": "scoped_state",
+      "revisions": 15,
+      "cold_header_s": 3.902111099000649,
+      "stateless_s": 2.893497998999919,
+      "incremental_s": 2.482228250000844,
+      "saving_s": 0.4112697489990751,
+      "saving_fraction": 0.142135833216827,
+      "unchanged_prefix_s": 1.6052934230001483,
+      "changed_suffix_s": 1.288204575999771,
+      "prefix_fraction": 0.5547933413311453,
+      "per_revision": [
+        {
+          "revision": 0,
+          "stateless_s": 0.20968112599985034,
+          "incremental_s": 0.21149007100029849,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.14999999999999947,
+          "incremental_cpu_s": 0.13999999999999968,
+          "unchanged_commands": null,
+          "total_commands": null
+        },
+        {
+          "revision": 1,
+          "stateless_s": 0.23627227300039522,
+          "incremental_s": 0.23725757400006842,
+          "prefix_s": 0.14878689000033773,
+          "stateless_cpu_s": 0.1900000000000004,
+          "incremental_cpu_s": 0.1800000000000006,
+          "unchanged_commands": 3,
+          "total_commands": 8
+        },
+        {
+          "revision": 2,
+          "stateless_s": 0.19897555299939995,
+          "incremental_s": 0.14949828000044363,
+          "prefix_s": 0.15036981199955335,
+          "stateless_cpu_s": 0.13999999999999968,
+          "incremental_cpu_s": 0.0699999999999994,
+          "unchanged_commands": 3,
+          "total_commands": 8
+        },
+        {
+          "revision": 3,
+          "stateless_s": 0.199409915000615,
+          "incremental_s": 0.19995047800057364,
+          "prefix_s": 0.14733808400069393,
+          "stateless_cpu_s": 0.14000000000000057,
+          "incremental_cpu_s": 0.13999999999999968,
+          "unchanged_commands": 1,
+          "total_commands": 8
+        },
+        {
+          "revision": 4,
+          "stateless_s": 0.2034724909999568,
+          "incremental_s": 0.1466249400000379,
+          "prefix_s": 0.14274897999985114,
+          "stateless_cpu_s": 0.13999999999999968,
+          "incremental_cpu_s": 0.08000000000000007,
+          "unchanged_commands": 1,
+          "total_commands": 8
+        },
+        {
+          "revision": 5,
+          "stateless_s": 0.15625661099966237,
+          "incremental_s": 0.1523523309997472,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.08000000000000007,
+          "incremental_cpu_s": 0.08000000000000007,
+          "unchanged_commands": 0,
+          "total_commands": 8
+        },
+        {
+          "revision": 6,
+          "stateless_s": 0.214142783999705,
+          "incremental_s": 0.14675358599924948,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.13999999999999968,
+          "incremental_cpu_s": 0.08000000000000007,
+          "unchanged_commands": 0,
+          "total_commands": 8
+        },
+        {
+          "revision": 7,
+          "stateless_s": 0.2045708369996646,
+          "incremental_s": 0.1622385150003538,
+          "prefix_s": 0.18258399100068345,
+          "stateless_cpu_s": 0.1200000000000001,
+          "incremental_cpu_s": 0.08999999999999986,
+          "unchanged_commands": 5,
+          "total_commands": 8
+        },
+        {
+          "revision": 8,
+          "stateless_s": 0.2159672360003242,
+          "incremental_s": 0.14853974700054096,
+          "prefix_s": 0.18581039600030635,
+          "stateless_cpu_s": 0.14000000000000057,
+          "incremental_cpu_s": 0.08000000000000007,
+          "unchanged_commands": 5,
+          "total_commands": 8
+        },
+        {
+          "revision": 9,
+          "stateless_s": 0.2188221659998817,
+          "incremental_s": 0.2015956780005581,
+          "prefix_s": 0.15603362199999538,
+          "stateless_cpu_s": 0.14000000000000057,
+          "incremental_cpu_s": 0.13999999999999968,
+          "unchanged_commands": 2,
+          "total_commands": 8
+        },
+        {
+          "revision": 10,
+          "stateless_s": 0.2213550070000565,
+          "incremental_s": 0.18274810799994157,
+          "prefix_s": 0.15563753599963093,
+          "stateless_cpu_s": 0.15000000000000036,
+          "incremental_cpu_s": 0.11000000000000032,
+          "unchanged_commands": 2,
+          "total_commands": 9
+        },
+        {
+          "revision": 11,
+          "stateless_s": 0.2102928949998386,
+          "incremental_s": 0.2122841000000335,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.15000000000000036,
+          "incremental_cpu_s": 0.14000000000000057,
+          "unchanged_commands": 0,
+          "total_commands": 8
+        },
+        {
+          "revision": 12,
+          "stateless_s": 0.20798435100005008,
+          "incremental_s": 0.20575059699967824,
+          "prefix_s": null,
+          "stateless_cpu_s": 0.14999999999999947,
+          "incremental_cpu_s": 0.13999999999999968,
+          "unchanged_commands": 0,
+          "total_commands": 8
+        },
+        {
+          "revision": 13,
+          "stateless_s": 0.20495220600059838,
+          "incremental_s": 0.19417554600022413,
+          "prefix_s": 0.16862864699942293,
+          "stateless_cpu_s": 0.14000000000000057,
+          "incremental_cpu_s": 0.13999999999999968,
+          "unchanged_commands": 4,
+          "total_commands": 7
+        },
+        {
+          "revision": 14,
+          "stateless_s": 0.20102367399977084,
+          "incremental_s": 0.14245876999939355,
+          "prefix_s": 0.16735546499967313,
+          "stateless_cpu_s": 0.13000000000000078,
+          "incremental_cpu_s": 0.07000000000000028,
+          "unchanged_commands": 4,
+          "total_commands": 8
+        }
+      ],
+      "max_rss_stateless_bytes": 7292071936,
+      "max_rss_incremental_bytes": 7292854272,
+      "all_agree": true
+    }
+  ]
+}

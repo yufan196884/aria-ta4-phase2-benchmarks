@@ -1,0 +1,103 @@
+{
+  "meta": {
+    "started_at": "2026-12-04T09:49:34Z",
+    "host": "8f6aac12aedd",
+    "cpu_count": 32,
+    "python": "3.13.18",
+    "timeout_s": 6.0,
+    "repeats": 1,
+    "repl": "/repl/.lake/build/bin/repl",
+    "lean_version": "v4.33.1",
+    "cgroup_cpu_max": "max 100000",
+    "cgroup_memory_max": "max"
+  },
+  "histories": [
+    {
+      "history": "expensive_helper",
+      "revisions": 7,
+      "cold_header_s": 3.768800263999765,
+      "stateless_s": 36.0,
+      "incremental_s": 36.0,
+      "saving_s": 0.0,
+      "saving_fraction": 0.0,
+      "unchanged_prefix_s": 0.288377312999728,
+      "changed_suffix_s": 35.71162268700027,
+      "prefix_fraction": 0.008010480916659112,
+      "per_revision": [
+        {
+          "revision": 0,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": null,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": null,
+          "total_commands": null
+        },
+        {
+          "revision": 1,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": null,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 2,
+          "total_commands": 4
+        },
+        {
+          "revision": 2,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": null,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 3,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": null,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 4,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": null,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 3,
+          "total_commands": 4
+        },
+        {
+          "revision": 5,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": 0.149236713999926,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 1,
+          "total_commands": 4
+        },
+        {
+          "revision": 6,
+          "stateless_s": 6.0,
+          "incremental_s": 6.0,
+          "prefix_s": 0.13914059899980202,
+          "stateless_cpu_s": null,
+          "incremental_cpu_s": null,
+          "unchanged_commands": 1,
+          "total_commands": 4
+        }
+      ],
+      "max_rss_stateless_bytes": 0,
+      "max_rss_incremental_bytes": 0,
+      "all_agree": true
+    }
+  ]
+}

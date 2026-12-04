@@ -1,0 +1,50 @@
+{
+  "meta": {
+    "started_at": "2026-12-04T09:52:55Z",
+    "host": "a65b457ffec1",
+    "cpu_count": 32,
+    "python": "3.13.18",
+    "timeout_s": 120.0,
+    "repeats": 2,
+    "repl": "/repl/.lake/build/bin/repl",
+    "lean_version": "v4.33.1",
+    "cgroup_cpu_max": "max 100000",
+    "cgroup_memory_max": "max"
+  },
+  "memory": [
+    {
+      "history": "putnam_1986_a1",
+      "stateless": {
+        "checks": 120,
+        "rss_first_bytes": 6972522496,
+        "rss_last_bytes": 7302721536,
+        "growth_per_check_bytes": 2774781.848739496,
+        "median_wall_s": 0.6778735959996993
+      },
+      "incremental": {
+        "checks": 120,
+        "rss_first_bytes": 6972301312,
+        "rss_last_bytes": 7003398144,
+        "growth_per_check_bytes": 261317.91596638656,
+        "median_wall_s": 0.14786560150014338
+      }
+    },
+    {
+      "history": "expensive_helper",
+      "stateless": {
+        "checks": 120,
+        "rss_first_bytes": 8530100224,
+        "rss_last_bytes": 9785458688,
+        "growth_per_check_bytes": 10549230.789915966,
+        "median_wall_s": 7.436321648000103
+      },
+      "incremental": {
+        "checks": 120,
+        "rss_first_bytes": 8463257600,
+        "rss_last_bytes": 8488886272,
+        "growth_per_check_bytes": 215366.99159663866,
+        "median_wall_s": 0.1767448385003263
+      }
+    }
+  ]
+}
