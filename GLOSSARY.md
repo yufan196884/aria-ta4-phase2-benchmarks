@@ -103,6 +103,14 @@ _Avoid_: Cluster, environment
 The service that compiles formal code for one Language (Kimina for Lean 4). The agent calls it as a tool, and its results are feedback only.
 _Avoid_: Checker, Lean server (as a role name)
 
+**Incremental session**:
+An optional Verifier mode (`incremental-repl-v1`) in which one Task attempt owns a private Lean REPL that keeps Lean's elaboration snapshots between its `verify_file` checks, so unchanged leading commands are not elaborated again. Feedback only, like any Verifier; never used by the Grader.
+_Avoid_: Cache, incremental grading
+
+**Ablation variant**:
+One configuration in the PutnamBench ablation plan (A–E), defined by its factor levels relative to the variant it is compared to.
+_Avoid_: Experiment, arm
+
 **Grader**:
 The trusted judge outside the agent. It decides whether a Task solved its Problem against the original, unmodified statement.
 _Avoid_: Verifier, evaluator, scorer

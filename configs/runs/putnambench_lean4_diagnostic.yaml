@@ -1,0 +1,49 @@
+# PutnamBench DIAGNOSTIC run config (#46). Generous single-Task budget to learn
+# whether GLM-5.3-Flash + DeepSeek Harness can solve nontrivial Problems at all.
+# These are diagnostic settings, NOT the final benchmark protocol defaults.
+# Ablation variants overlay this file: configs/ablations/putnambench_diagnostic.yaml.
+# Any field can be overridden on the CLI.
+# Endpoints are plain URLs (port-forward, cluster Service, vast.ai, ...).
+language: lean4            # lean4 | isabelle | coq (only lean4 implemented)
+n: 1                       # diagnostic: putnam_1962_a1 only (first Problem by ID)
+model: glm-5.3-flash       # served model ID from /v1/models
+llm_base_url: http://localhost:8000/v1
+verifier_url: http://localhost:8001
+engine: vllm               # serving-engine label (vllm | sglang)
+accelerator: H100          # also selects the cost/energy hardware catalog entry
+accelerator_count: 8
+concurrency: 1             # requested concurrency: Tasks run at once
+# Labels recorded in the Phase 1 metadata/metrics files (null = not recorded).
+engine_version: null       # e.g. 0.22.0
+precision: null            # e.g. fp8, bf16
+cpu_type: null             # serving host CPU model
+num_cpus: null             # serving host CPU count
+# Rent price in USD per accelerator-hour (rent tasks/$). null = rent cost not computed.
+rent_usd_per_gpu_hour: null
+# Serving-engine telemetry: extra data only (the Phase 1 metrics come from the
+# recording proxy). Raw Prometheus snapshots are saved before and after the Run.
+engine_metrics_url: null   # e.g. http://localhost:8000/metrics; null = no snapshots
+engine_metrics_interval_s: null  # also snapshot every N seconds; null = before/after only
+context_window: 1048576    # matches vLLM --max-model-len
+max_output_tokens_per_request: 262144   # not reduced before #43 (done); validate engine limit
+results_root: results
+putnambench_root: third_party/PutnamBench
+harness_patch: configs/deepseek_harness/glm_openai.patch.yml
+# Task budget. The clock starts with the Task's agent session; at the cap the
+# Task stops at once (status wall_clock_exhausted, no extra submit turn).
+wall_clock_cap_s: 14400     # 4 h generous diagnostic budget
+# Generated tokens (reasoning + output, compaction requests included, prompt
+# tokens excluded) per Task; at the cap the Task stops at once (status
+# token_cap_exhausted). null = no cap.
+token_cap: 2000000           # 2M generated tokens per Task
+# Agent settings (all recorded in metadata.json). Sampling defaults follow
+# Phase 1; set them per model, since models recommend different values.
+verify_lean_timeout_s: 120  # a timeout is returned to the agent as a tool error
+temperature: 1.0
+top_p: null                # null = unset (engine default)
+seed_base: 42              # per-Task seed = seed_base + task index
+thinking: true             # GLM thinking mode
+preserve_thinking: true    # keep earlier reasoning in multi-turn history
+compaction_threshold_ratio: 0.8   # dsh-compaction-basic defaults
+compaction_headroom_tokens: 65536
+compaction_retain_ratio: 0.16
